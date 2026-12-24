@@ -37,10 +37,15 @@ def _read(sock: socket.socket, size: int) -> bytes:
     return data
 
 
-def send(values: list[tuple[str, str, int]]) -> dict:
-    """One "sender data" request. Returns the counters of the answer: processed, failed, total."""
+def send(values: list[tuple]) -> dict:
+    """One "sender data" request. Returns the counters of the answer: processed, failed, total.
+
+    A value is (host, key, value), or (host, key, value, clock) to give it a time of its own in epoch
+    seconds. metrics.py uses the second form to send history with timestamps in the past.
+    """
     data = json.dumps({"request": "sender data", "data": [
-        {"host": host, "key": key, "value": str(value)} for host, key, value in values]}).encode()
+        {"host": host, "key": key, "value": str(value), **({"clock": int(clock[0])} if clock else {})}
+        for host, key, value, *clock in values]}).encode()
     # Header: "ZBXD", flags 1 (plain Zabbix protocol), data length, reserved, all little-endian.
     packet = b"ZBXD\x01" + struct.pack("<II", len(data), 0) + data
     with socket.create_connection((SERVER, PORT), timeout=10) as sock:

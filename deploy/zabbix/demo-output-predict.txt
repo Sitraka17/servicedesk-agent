@@ -1,0 +1,195 @@
+# Console output of the detection and prediction demo, captured on 2026-12-24 (the times below are UTC) on a
+# Mac (Apple M4, 16 GB) with Docker in a colima VM (2 CPUs, 3 GB of memory). Real Zabbix 8.0.1, official
+# images, empty database at the start. The metric values are invented (predict/series.py), the Zabbix is real.
+# Nothing is edited except the API token, replaced by <token>. The two export lines are what seed.py prints
+# on stdout and what eval loads. Lines starting with "# measured" and the two "# Sequence" titles come from
+# the capture script.
+# One command is not what was typed: the one with "--forecaster chronos" ran in a second environment that
+# has the optional extra "forecast" (chronos-forecasting 3.0.0, torch 2.16.0, on the CPU), with the weights of
+# amazon/chronos-3-tiny already on disk, and its stderr (the progress bar of the model loading) was dropped.
+# Sequence C is new. Sequence B is the storm of demo-output.txt, run again after the changes: 12 problems, 1 incident.
+
+$ docker compose -f deploy/zabbix/docker-compose.yml up -d 2>&1 | grep -v -e Creat -e Waiting -e Starting
+ Container servicedesk-zabbix-postgres-server-1 Started 
+ Container servicedesk-zabbix-postgres-server-1 Healthy 
+ Container servicedesk-zabbix-zabbix-server-1 Started 
+ Container servicedesk-zabbix-zabbix-web-1 Started 
+
+$ eval "$(uv run python -m deploy.zabbix.seed)"
+Waiting for Zabbix at http://127.0.0.1:8080, up to 300 s...
+Zabbix 8.0.1 answered after 9 s.
+9 hosts (9 new), 19 checks (19 items and 19 triggers new) in the host group 'Service desk demo'.
+API token 'servicedesk-agent demo' is valid for 7 days. Load the two lines below with eval.
+export ZABBIX_URL=http://127.0.0.1:8080
+export ZABBIX_TOKEN=<token>
+
+$ docker compose -f deploy/zabbix/docker-compose.yml ps --format '{{.Service}}  {{.Image}}  {{.Status}}'
+postgres-server  postgres:16-alpine  Up 32 seconds (healthy)
+zabbix-server  zabbix/zabbix-server-pgsql:alpine-8.0.1  Up 26 seconds
+zabbix-web  zabbix/zabbix-web-nginx-pgsql:alpine-8.0.1  Up 26 seconds (healthy)
+
+# Sequence C: metrics with history, detection and prediction
+
+$ uv run python -m deploy.zabbix.metrics
+db-prod-01 vfs.fs.pused[/var/lib/postgresql]: sent 1257 hourly values from 2026-11-02 00:00 to 2026-12-24 08:00 UTC with their past timestamps, 1257 processed, 1257 readable through history.get 6 s later (waited 1 s for the last ones).
+db-prod-03 vfs.fs.pused[/var/lib/postgresql]: sent 1257 hourly values from 2026-11-02 00:00 to 2026-12-24 08:00 UTC with their past timestamps, 1257 processed, 1257 readable through history.get 11 s later (waited 1 s for the last ones).
+Injected on purpose: 150 more messages on the last 3 hours of mail-ex-01 mail.queue.size.
+mail-ex-01 mail.queue.size: sent 921 hourly values from 2026-11-16 00:00 to 2026-12-24 08:00 UTC with their past timestamps, 921 processed, 921 readable through history.get 6 s later (waited 1 s for the last ones).
+web-portal-01 web.response.time: sent 921 hourly values from 2026-11-16 00:00 to 2026-12-24 08:00 UTC with their past timestamps, 921 processed, 921 readable through history.get 11 s later (waited 1 s for the last ones).
+
+# measured: metrics.py took 35 s.
+
+$ uv run python -m predict.zabbix --item db-prod-01 'vfs.fs.pused[/var/lib/postgresql]' --threshold 95 --days 56 --season-hours 168 --horizon-hours 336
+db-prod-01 vfs.fs.pused[/var/lib/postgresql] (Disk used on the data volume): 1257 points of 3600 s from 2026-11-02 00:00 to 2026-12-24 08:00 UTC, 0 filled, last value 90.45 %.
+  no anomaly in the recent points (rule seasonal_mad).
+  Disk used on the data volume on db-prod-01 is predicted to reach 95 % in about 207 h (between 205 h and 212 h, 0.1 to 0.9 quantiles, forecaster seasonal_trend).
+Nothing was written. Add --open to turn a predicted crossing into an incident or a note.
+
+$ uv run python -m predict.zabbix --item db-prod-01 'vfs.fs.pused[/var/lib/postgresql]' --threshold 95 --days 56 --season-hours 168 --horizon-hours 336 --forecaster linear
+db-prod-01 vfs.fs.pused[/var/lib/postgresql] (Disk used on the data volume): 1257 points of 3600 s from 2026-11-02 00:00 to 2026-12-24 08:00 UTC, 0 filled, last value 90.45 %.
+  no anomaly in the recent points (rule seasonal_mad).
+  Disk used on the data volume on db-prod-01 is predicted to reach 95 % in about 245 h (between 204 h and 284 h, 0.1 to 0.9 quantiles, forecaster linear).
+Nothing was written. Add --open to turn a predicted crossing into an incident or a note.
+
+$ uv run python -m predict.zabbix --item db-prod-01 'vfs.fs.pused[/var/lib/postgresql]' --threshold 95 --days 56 --season-hours 168 --horizon-hours 336 --forecaster chronos
+db-prod-01 vfs.fs.pused[/var/lib/postgresql] (Disk used on the data volume): 1257 points of 3600 s from 2026-11-02 00:00 to 2026-12-24 08:00 UTC, 0 filled, last value 90.45 %.
+  no anomaly in the recent points (rule seasonal_mad).
+  Disk used on the data volume on db-prod-01 is predicted to reach 95 % in about 335 h (between 195 h and more than 336 h, 0.1 to 0.9 quantiles, forecaster amazon/chronos-3-tiny).
+Nothing was written. Add --open to turn a predicted crossing into an incident or a note.
+
+# measured: the command with the open-weights model took 12 s, import and loading of the model included.
+
+$ uv run python -m predict.zabbix --item mail-ex-01 mail.queue.size --item web-portal-01 web.response.time --days 28
+mail-ex-01 mail.queue.size (Mail queue): 672 points of 3600 s from 2026-11-26 09:00 to 2026-12-24 08:00 UTC, 0 filled, last value 216.0 messages.
+  anomaly 2026-12-24 06:00: 177.0 messages, expected 17.875 (band 5.2729 to 30.4771), 146.5229 messages above it.
+  anomaly 2026-12-24 07:00: 172.0 messages, expected 31.5 (band 16.674 to 46.326), 125.674 messages above it.
+  anomaly 2026-12-24 08:00: 216.0 messages, expected 99.75 (band 80.4762 to 119.0238), 96.9762 messages above it.
+web-portal-01 web.response.time (Response time): 672 points of 3600 s from 2026-11-26 09:00 to 2026-12-24 08:00 UTC, 0 filled, last value 0.656 s.
+  no anomaly in the recent points (rule seasonal_mad).
+Nothing was written. Add --open to turn a predicted crossing into an incident or a note.
+
+$ uv run python -m deploy.zabbix.native
+Zabbix timeleft(/db-prod-01/vfs.fs.pused[/var/lib/postgresql],14d,95): 975327 s, about 271 h, no interval.
+Zabbix timeleft(/db-prod-01/vfs.fs.pused[/var/lib/postgresql],56d,95): 882161 s, about 245 h, no interval.
+The invented series reaches 95 % 210 h from now. That is known only because the data is made up.
+
+$ rm -f snow.db
+
+$ uv run python -m predict.zabbix --item db-prod-01 'vfs.fs.pused[/var/lib/postgresql]' --item db-prod-03 'vfs.fs.pused[/var/lib/postgresql]' --threshold 95 --days 56 --season-hours 168 --horizon-hours 336 --open
+db-prod-01 vfs.fs.pused[/var/lib/postgresql] (Disk used on the data volume): 1257 points of 3600 s from 2026-11-02 00:00 to 2026-12-24 08:00 UTC, 0 filled, last value 90.45 %.
+  no anomaly in the recent points (rule seasonal_mad).
+  Disk used on the data volume on db-prod-01 is predicted to reach 95 % in about 207 h (between 205 h and 212 h, 0.1 to 0.9 quantiles, forecaster seasonal_trend).
+db-prod-03 vfs.fs.pused[/var/lib/postgresql] (Disk used on the data volume): 1257 points of 3600 s from 2026-11-02 00:00 to 2026-12-24 08:00 UTC, 0 filled, last value 90.255 %.
+  no anomaly in the recent points (rule seasonal_mad).
+  Disk used on the data volume on db-prod-03 is predicted to reach 95 % in about 208 h (between 206 h and 212 h, 0.1 to 0.9 quantiles, forecaster seasonal_trend).
+{"action": "noted", "ci": "db-prod-01", "incident": "INC0010003", "alerts": ["Predicted: Disk used on the data volume reaches 95 %"]}
+{"action": "created", "ci": "db-prod-03", "incident": "INC0010009", "alerts": ["Predicted: Disk used on the data volume reaches 95 %"]}
+
+$ uv run python -m predict.zabbix --item db-prod-01 'vfs.fs.pused[/var/lib/postgresql]' --item db-prod-03 'vfs.fs.pused[/var/lib/postgresql]' --threshold 95 --days 56 --season-hours 168 --horizon-hours 336 --open
+db-prod-01 vfs.fs.pused[/var/lib/postgresql] (Disk used on the data volume): 1257 points of 3600 s from 2026-11-02 00:00 to 2026-12-24 08:00 UTC, 0 filled, last value 90.45 %.
+  no anomaly in the recent points (rule seasonal_mad).
+  Disk used on the data volume on db-prod-01 is predicted to reach 95 % in about 207 h (between 205 h and 212 h, 0.1 to 0.9 quantiles, forecaster seasonal_trend).
+db-prod-03 vfs.fs.pused[/var/lib/postgresql] (Disk used on the data volume): 1257 points of 3600 s from 2026-11-02 00:00 to 2026-12-24 08:00 UTC, 0 filled, last value 90.255 %.
+  no anomaly in the recent points (rule seasonal_mad).
+  Disk used on the data volume on db-prod-03 is predicted to reach 95 % in about 208 h (between 206 h and 212 h, 0.1 to 0.9 quantiles, forecaster seasonal_trend).
+{"action": "repeat", "ci": "db-prod-01", "alert": "Predicted: Disk used on the data volume reaches 95 %", "incident": "INC0010003", "detail": "still firing, counter bumped"}
+{"action": "repeat", "ci": "db-prod-03", "alert": "Predicted: Disk used on the data volume reaches 95 %", "incident": "INC0010009", "detail": "still firing, counter bumped"}
+
+$ sqlite3 snow.db "SELECT number || ', priority ' || priority || ', ' || state || ', ' || assigned_group || char(10) || short_description || char(10) || description FROM incidents WHERE number > 'INC0010008'"
+INC0010009, priority 4, New, DBA-Team
+Prediction, not a problem in Zabbix yet. Disk used on the data volume on db-prod-03 is predicted to reach 95 % in about 208 h (between 206 h and 212 h, 0.1 to 0.9 quantiles, forecaster seasonal_trend). Computed from 1257 points up to 2026-12-24 08:00 UTC.
+[prediction] Predicted: Disk used on the data volume reaches 95 %: Prediction, not a problem in Zabbix yet. Disk used on the data volume on db-prod-03 is predicted to reach 95 % in about 208 h (between 206 h and 212 h, 0.1 to 0.9 quantiles, forecaster seasonal_trend). Computed from 1257 points up to 2026-12-24 08:00 UTC. (2026-12-24 08:00)
+
+$ sqlite3 snow.db "SELECT number || ', priority ' || priority || ', ' || short_description || char(10) || work_notes FROM incidents WHERE number = 'INC0010003'"
+INC0010003, priority 3, Slow queries on db-prod-01
+[2026-12-24 08:16] New alerts on db-prod-01: [prediction] Predicted: Disk used on the data volume reaches 95 %: Prediction, not a problem in Zabbix yet. Disk used on the data volume on db-prod-01 is predicted to reach 95 % in about 207 h (between 205 h and 212 h, 0.1 to 0.9 quantiles, forecaster seasonal_trend). Computed from 1257 points up to 2026-12-24 08:00 UTC. (2026-12-24 08:00)
+
+$ sqlite3 -header -column snow.db "SELECT source, host, severity, status, occurrences, incident FROM alerts"
+  source       host     severity  status  occurrences   incident
+----------  ----------  --------  ------  -----------  ----------
+prediction  db-prod-01         4  firing            2  INC0010003
+prediction  db-prod-03         4  firing            2  INC0010009
+
+$ sqlite3 snow.db "SELECT count(*) || ' incidents in all, ' || sum(number > 'INC0010008') || ' opened by this session' FROM incidents"
+9 incidents in all, 1 opened by this session
+
+$ uv run python -m zabbix_mcp.sync --dry-run
+0 problems in, 0 incidents would be created, 0 would be updated, 0 problems would be folded as symptoms of a probable root cause, 0 problems would be acknowledged, 0 on hosts missing from the CMDB.
+Dry run: nothing was written, neither to the incidents nor to Zabbix.
+
+$ uv run python -m predict.zabbix --item mail-ex-01 mail.queue.size --threshold 500 --days 28 --open
+mail-ex-01 mail.queue.size (Mail queue): 672 points of 3600 s from 2026-11-26 09:00 to 2026-12-24 08:00 UTC, 0 filled, last value 216.0 messages.
+  anomaly 2026-12-24 06:00: 177.0 messages, expected 17.875 (band 5.2729 to 30.4771), 146.5229 messages above it.
+  anomaly 2026-12-24 07:00: 172.0 messages, expected 31.5 (band 16.674 to 46.326), 125.674 messages above it.
+  anomaly 2026-12-24 08:00: 216.0 messages, expected 99.75 (band 80.4762 to 119.0238), 96.9762 messages above it.
+  Mail queue on mail-ex-01 is not predicted to reach 500 messages within the horizon of 168 h (forecaster seasonal_trend).
+No crossing is predicted within the horizon, so nothing was opened.
+
+# Sequence B again: the storm, to check that nothing moved
+
+$ rm -f snow.db
+
+$ uv run python -m deploy.zabbix.fire --storm
+Sent 12 values (1, problem) for 5 hosts to 127.0.0.1:10051: 12 processed, 0 failed.
+  08:16  Disaster     db-prod-01       Database server is unreachable
+  08:16  High         db-prod-01       Database is not accepting connections
+  08:16  High         db-prod-03       Replication from db-prod-01 is broken
+  08:16  High         app-payroll-01   Payroll cannot connect to its database
+  08:16  Warning      app-payroll-01   Response time above 5 s
+  08:16  Average      app-payroll-01   Payroll job queue is growing
+  08:16  Average      mail-ex-01       Mail journal database is unreachable
+  08:16  Average      mail-ex-01       Mail queue above 500 messages
+  08:16  High         web-portal-01    Customer portal returns HTTP 5xx
+  08:16  Average      web-portal-01    Database connection pool is exhausted
+  08:16  Average      web-portal-01    Login failures above 20 %
+  08:16  Warning      web-portal-01    Response time above 5 s
+Zabbix shows 12 open problems on 5 hosts.
+
+$ uv run python -m zabbix_mcp.sync --no-fold --dry-run
+{"action": "noted", "ci": "db-prod-01", "incident": "INC0010003", "alerts": ["Database server is unreachable", "Database is not accepting connections"]}
+{"action": "created", "ci": "db-prod-03", "incident": "INC0010009", "alerts": ["Replication from db-prod-01 is broken"]}
+{"action": "noted", "ci": "app-payroll-01", "incident": "INC0010001", "alerts": ["Payroll cannot connect to its database", "Response time above 5 s", "Payroll job queue is growing"]}
+{"action": "noted", "ci": "mail-ex-01", "incident": "INC0010004", "alerts": ["Mail journal database is unreachable", "Mail queue above 500 messages"]}
+{"action": "noted", "ci": "web-portal-01", "incident": "INC0010005", "alerts": ["Customer portal returns HTTP 5xx", "Database connection pool is exhausted", "Login failures above 20 %", "Response time above 5 s"]}
+{"action": "acknowledge", "incident": "INC0010003", "event_ids": ["2", "3"], "message": "Tracked in incident INC0010003 (opened or updated by the service desk sync)."}
+{"action": "acknowledge", "incident": "INC0010009", "event_ids": ["4"], "message": "Tracked in incident INC0010009 (opened or updated by the service desk sync)."}
+{"action": "acknowledge", "incident": "INC0010001", "event_ids": ["5", "6", "7"], "message": "Tracked in incident INC0010001 (opened or updated by the service desk sync)."}
+{"action": "acknowledge", "incident": "INC0010004", "event_ids": ["8", "9"], "message": "Tracked in incident INC0010004 (opened or updated by the service desk sync)."}
+{"action": "acknowledge", "incident": "INC0010005", "event_ids": ["10", "11", "12", "13"], "message": "Tracked in incident INC0010005 (opened or updated by the service desk sync)."}
+12 problems in, 1 incidents would be created, 4 would be updated, 0 problems would be folded as symptoms of a probable root cause, 12 problems would be acknowledged, 0 on hosts missing from the CMDB.
+Dry run: nothing was written, neither to the incidents nor to Zabbix.
+
+$ uv run python -m zabbix_mcp.sync
+{"action": "created", "ci": "db-prod-01", "incident": "INC0010009", "alerts": ["Database server is unreachable", "Database is not accepting connections"], "probable_root_cause": true, "folded": 10, "symptoms": {"app-payroll-01": ["Payroll cannot connect to its database", "Response time above 5 s", "Payroll job queue is growing"], "db-prod-03": ["Replication from db-prod-01 is broken"], "mail-ex-01": ["Mail journal database is unreachable", "Mail queue above 500 messages"], "web-portal-01": ["Customer portal returns HTTP 5xx", "Database connection pool is exhausted", "Login failures above 20 %", "Response time above 5 s"]}}
+Folding: 10 problems on app-payroll-01, db-prod-03, mail-ex-01, web-portal-01 go to INC0010009 on db-prod-01, the server they depend on (a dependency rule, not a diagnosis).
+{"action": "acknowledge", "incident": "INC0010009", "event_ids": ["2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13"], "message": "Tracked in incident INC0010009 (opened or updated by the service desk sync).", "confirmed": ["2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13"]}
+12 problems in, 1 incidents created, 0 updated, 10 problems folded as symptoms of a probable root cause, 12 of 12 problems acknowledged, 0 on hosts missing from the CMDB.
+
+$ uv run python -m zabbix_mcp.sync
+0 problems in, 0 incidents created, 0 updated, 0 problems folded as symptoms of a probable root cause, 0 of 0 problems acknowledged, 0 on hosts missing from the CMDB.
+
+$ sqlite3 -header -column snow.db "SELECT number, ci, priority, state, assigned_group, short_description FROM incidents WHERE number > 'INC0010008'"
+  number        ci      priority  state  assigned_group                               short_description
+----------  ----------  --------  -----  --------------  ----------------------------------------------------------------------------
+INC0010009  db-prod-01         1  New    DBA-Team        Database server is unreachable (probable root cause, 12 alerts on 5 servers)
+
+$ uv run python -m deploy.zabbix.fire --resolve
+Sent 19 values (0, all clear) for 9 hosts to 127.0.0.1:10051: 19 processed, 0 failed.
+Zabbix shows 0 open problems on 0 hosts.
+
+$ uv run python -m zabbix_mcp.sync
+{"action": "cleared", "ci": "db-prod-01", "alert": "Database server is unreachable", "incident": "INC0010009", "detail": ""}
+{"action": "cleared", "ci": "db-prod-01", "alert": "Database is not accepting connections", "incident": "INC0010009", "detail": "all alerts cleared"}
+{"action": "cleared", "ci": "app-payroll-01", "alert": "Payroll cannot connect to its database", "incident": "INC0010009", "symptom": true, "detail": "all alerts cleared"}
+{"action": "cleared", "ci": "app-payroll-01", "alert": "Response time above 5 s", "incident": "INC0010009", "symptom": true, "detail": "all alerts cleared"}
+{"action": "cleared", "ci": "app-payroll-01", "alert": "Payroll job queue is growing", "incident": "INC0010009", "symptom": true, "detail": "all alerts cleared"}
+{"action": "cleared", "ci": "db-prod-03", "alert": "Replication from db-prod-01 is broken", "incident": "INC0010009", "symptom": true, "detail": "all alerts cleared"}
+{"action": "cleared", "ci": "mail-ex-01", "alert": "Mail journal database is unreachable", "incident": "INC0010009", "symptom": true, "detail": "all alerts cleared"}
+{"action": "cleared", "ci": "mail-ex-01", "alert": "Mail queue above 500 messages", "incident": "INC0010009", "symptom": true, "detail": "all alerts cleared"}
+{"action": "cleared", "ci": "web-portal-01", "alert": "Customer portal returns HTTP 5xx", "incident": "INC0010009", "symptom": true, "detail": "all alerts cleared"}
+{"action": "cleared", "ci": "web-portal-01", "alert": "Database connection pool is exhausted", "incident": "INC0010009", "symptom": true, "detail": "all alerts cleared"}
+{"action": "cleared", "ci": "web-portal-01", "alert": "Login failures above 20 %", "incident": "INC0010009", "symptom": true, "detail": "all alerts cleared"}
+{"action": "cleared", "ci": "web-portal-01", "alert": "Response time above 5 s", "incident": "INC0010009", "symptom": true, "detail": "all alerts cleared"}
+0 problems in, 0 incidents created, 0 updated, 0 problems folded as symptoms of a probable root cause, 0 of 0 problems acknowledged, 0 on hosts missing from the CMDB. 12 checks cleared.
+
+# measured: the whole session took 123 s.
