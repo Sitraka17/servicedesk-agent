@@ -1257,13 +1257,13 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "langchain-anthropic", marker = "extra == 'anthropic'", specifier = ">=0.3" },
-    { name = "langchain-core", specifier = ">=0.3" },
-    { name = "langchain-google-genai", marker = "extra == 'gemini'", specifier = ">=2.1" },
-    { name = "langchain-mcp-adapters", specifier = ">=0.1" },
-    { name = "langchain-ollama", marker = "extra == 'ollama'", specifier = ">=0.3" },
-    { name = "langgraph", specifier = ">=0.4" },
-    { name = "mcp", specifier = ">=1.9" },
+    { name = "langchain-anthropic", marker = "extra == 'anthropic'", specifier = ">=1.7" },
+    { name = "langchain-core", specifier = ">=1.4.7,<2" },
+    { name = "langchain-google-genai", marker = "extra == 'gemini'", specifier = ">=4.4" },
+    { name = "langchain-mcp-adapters", specifier = ">=0.3" },
+    { name = "langchain-ollama", marker = "extra == 'ollama'", specifier = ">=1.1" },
+    { name = "langgraph", specifier = ">=1.2,<2" },
+    { name = "mcp", specifier = ">=1.24,<2" },
     { name = "pyyaml", specifier = ">=6" },
 ]
 provides-extras = ["gemini", "ollama", "anthropic"]
@@ -1271,7 +1271,7 @@ provides-extras = ["gemini", "ollama", "anthropic"]
 [package.metadata.requires-dev]
 dev = [
     { name = "pytest", specifier = ">=8" },
-    { name = "pytest-asyncio", specifier = ">=0.24" },
+    { name = "pytest-asyncio", specifier = ">=1.0" },
 ]
 
 [[package]]
