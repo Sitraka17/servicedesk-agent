@@ -5,6 +5,9 @@ name: CI
 # 20 ServiceNow cases: the run fails when fewer of them pass than the threshold.
 # The 9 Zabbix cases, the storm of 12 problems included (case 29), run against an in-process fake
 # Zabbix, on demand only and without a gate until they have a first measured score.
+# The offline tier installs the base dependencies only. The optional extras (the chat providers and
+# "forecast", the open-weights time-series model with torch) are never installed there: the tests of
+# predict/ use the built-in forecasters and a fake pipeline.
 
 on:
   push:
@@ -30,6 +33,8 @@ jobs:
         with:
           python-version: "3.12"
       - run: uv sync --locked
+      - name: The base install stays light
+        run: uv run python -c "import importlib.util as u; heavy = [m for m in ('torch', 'transformers', 'numpy', 'chronos', 'openai') if u.find_spec(m)]; assert not heavy, heavy"
       - run: uv run pytest -q
 
   evals:
