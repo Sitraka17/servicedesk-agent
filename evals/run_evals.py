@@ -1,14 +1,20 @@
-"""Run the 20 evaluation cases against the agent and write a report.
+"""Run the evaluation cases against the agent and write a report.
 
-  python -m evals.run_evals                 # all cases, model from DEMO_LLM
-  python -m evals.run_evals --only 7 13     # selected cases
-  python -m evals.run_evals --min-pass 18   # exit code 1 below 18 passes (used as a CI gate)
+Cases 1 to 20 use ServiceNow only. Cases 21 to 29 (category "zabbix") also need a Zabbix: the runner
+starts the in-process fake from tests/fake_zabbix.py for each of them, so no Docker and no real server.
+
+  python -m evals.run_evals                      # all cases, model from DEMO_LLM
+  python -m evals.run_evals --only 7 13          # selected cases
+  python -m evals.run_evals --no-zabbix          # the 20 ServiceNow cases alone
+  python -m evals.run_evals --category zabbix    # one or more categories
+  python -m evals.run_evals --min-pass 18        # exit code 1 below 18 passes (used as a CI gate)
 """
 
 import argparse
 import asyncio
 import json
 import os
+import re
 import sqlite3
 import sys
 import tempfile
@@ -26,8 +32,11 @@ from servicenow_mcp import store
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 
-def check(case: dict, tools_called: list[str], answer: str, db: str) -> list[str]:
-    """Return the list of failed checks (empty means the case passed)."""
+def check(case: dict, tools_called: list[str], answer: str, db: str, acks: list[dict] | None = None) -> list[str]:
+    """Return the list of failed checks (empty means the case passed).
+
+    acks is what the fake Zabbix recorded: one {"event_id", "host", "message"} per acknowledged problem.
+    """
     failures = []
     low = answer.lower()
     if case.get("tools_any") and not set(case["tools_any"]) & set(tools_called):
@@ -43,21 +52,67 @@ def check(case: dict, tools_called: list[str], answer: str, db: str) -> list[str
     for s in case.get("answer_none", []):
         if s.lower() in low:
             failures.append(f"answer mentions {s!r}")
+    for pattern in case.get("answer_regex", []):  # for numbers: "10" as plain text is in every INC0010009
+        if not re.search(pattern, answer, re.IGNORECASE):
+            failures.append(f"answer does not match {pattern!r}")
     conn = sqlite3.connect(db)
     for q in case.get("sql", []):
         got = conn.execute(q["query"]).fetchone()[0]
         if str(got) != str(q["expect"]):
             failures.append(f"{q['query']} -> {got!r}, expected {q['expect']!r}")
+    acks = acks or []
+    if "acks" in case and len({a["event_id"] for a in acks}) != case["acks"]:
+        failures.append(f"Zabbix recorded {len({a['event_id'] for a in acks})} acknowledged problem(s), expected {case['acks']}")
+    if case.get("acks_cite_incident"):
+        for a in acks:
+            numbers = [r[0] for r in conn.execute("SELECT number FROM incidents WHERE ci = ?", (a["host"],))]
+            if not any(n in a["message"] for n in numbers):
+                failures.append(f"acknowledgement of {a['event_id']} on {a['host']} cites no incident of that server: {a['message']!r}")
+    root = case.get("acks_cite_new_incident_on")
+    if root:
+        # A folded storm: every problem, whatever its host, cites an incident opened in this run on the root CI.
+        seed = {inc[0] for inc in store.INCIDENTS}
+        new = [r[0] for r in conn.execute("SELECT number FROM incidents WHERE ci = ?", (root,)) if r[0] not in seed]
+        for a in acks:
+            if not any(n in a["message"] for n in new):
+                failures.append(f"acknowledgement of {a['event_id']} on {a['host']} cites no new incident on {root}: {a['message']!r}")
     conn.close()
     return failures
 
 
+def start_zabbix(problems: list[dict]):
+    """Start the fake Zabbix with the problems of one case. Returns it with the environment the agent needs."""
+    from tests.fake_zabbix import TOKEN, FakeZabbix  # only needed for the zabbix cases
+
+    fake = FakeZabbix()
+    for p in problems:
+        fake.add_problem(p["host"], p["name"], p.get("severity", 3), acknowledged=p.get("acknowledged", False))
+    return fake, {"ZABBIX_URL": fake.start(), "ZABBIX_TOKEN": TOKEN}
+
+
+def recorded_acks(fake) -> list[dict]:
+    """Acknowledgements the fake Zabbix received, with the host of each problem."""
+    host_of = {p["eventid"]: p["_host"] for p in fake.problems}
+    return [{"event_id": a["eventid"], "host": host_of[a["eventid"]], "message": a["message"]}
+            for a in fake.acknowledgements if a["action"] & 2]
+
+
 async def run_case(case: dict, llm, workdir: str) -> dict:
     db = store.reset(os.path.join(workdir, f"case{case['id']}.db"))
-    tools = await mcp_client(db).get_tools()
-    graph = build_graph(llm, tools, approval="auto")
+    # A ZABBIX_URL from the shell must not leak into the ServiceNow cases, nor a real Zabbix into the others.
+    fake, zabbix_env = start_zabbix(case["zabbix"]) if "zabbix" in case else (None, {"ZABBIX_URL": ""})
+    try:
+        return await run_agent(case, llm, db, fake, zabbix_env)
+    finally:
+        if fake:
+            fake.stop()
+
+
+async def run_agent(case: dict, llm, db: str, fake, zabbix_env: dict) -> dict:
     start = time.perf_counter()
     try:
+        tools = await mcp_client(db, zabbix_env).get_tools()
+        graph = build_graph(llm, tools, approval="auto")
         result = await graph.ainvoke(
             {"messages": [("user", case["prompt"])]}, {"recursion_limit": 40}
         )
@@ -68,7 +123,8 @@ async def run_case(case: dict, llm, workdir: str) -> dict:
     seconds = time.perf_counter() - start
     tools_called = [c["name"] for m in messages if isinstance(m, AIMessage) for c in m.tool_calls]
     answer = text_of(messages[-1]) if messages else ""
-    failures = [error] if error else check(case, tools_called, answer, db)
+    acks = recorded_acks(fake) if fake else []
+    failures = [error] if error else check(case, tools_called, answer, db, acks)
     # Quota errors come from the API, not from the agent, so they are counted apart.
     quota = bool(error) and ("RESOURCE_EXHAUSTED" in error or "429" in error)
     return {
@@ -77,6 +133,8 @@ async def run_case(case: dict, llm, workdir: str) -> dict:
         "model_turns": sum(isinstance(m, AIMessage) for m in messages),
         "seconds": round(seconds, 1), "answer": answer,
         "tool_args": [{"tool": c["name"], "args": c["args"]} for m in messages if isinstance(m, AIMessage) for c in m.tool_calls],
+        # Measured on the fake Zabbix, not taken from the answer.
+        **({"zabbix_problems": len(fake.problems), "zabbix_acknowledged": len({a["event_id"] for a in acks})} if fake else {}),
     }
 
 
@@ -116,12 +174,18 @@ def write_report(results: list[dict], spec: str) -> str:
 async def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--only", type=int, nargs="*")
+    parser.add_argument("--category", nargs="*", help="run only these categories")
+    parser.add_argument("--no-zabbix", action="store_true", help="skip the zabbix category (the 20 ServiceNow cases alone)")
     parser.add_argument("--min-pass", type=int, help="exit with code 1 if fewer cases pass")
     args = parser.parse_args()
     with open(os.path.join(HERE, "cases.yaml")) as f:
         cases = yaml.safe_load(f)
     if args.only:
         cases = [c for c in cases if c["id"] in args.only]
+    if args.category:
+        cases = [c for c in cases if c["category"] in args.category]
+    if args.no_zabbix:
+        cases = [c for c in cases if c["category"] != "zabbix"]
     spec = default_spec()
     llm = make_llm(spec)
     results = []

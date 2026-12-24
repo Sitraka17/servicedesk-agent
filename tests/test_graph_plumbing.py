@@ -5,7 +5,7 @@ import sqlite3
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
-from langgraph.checkpoint.memory import MemorySaver
+from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command
 
 from agent.graph import build_graph, mcp_client
@@ -46,7 +46,9 @@ async def test_agent_reads_then_writes_through_mcp(tmp_path):
     graph = build_graph(scripted_create(), tools, approval="auto")
     result = await graph.ainvoke({"messages": [("user", "db-prod-03 is down")]})
     assert "INC0010009" in result["messages"][-1].content
-    row = sqlite3.connect(db).execute("SELECT assigned_group FROM incidents WHERE number='INC0010009'").fetchone()
+    conn = sqlite3.connect(db)
+    row = conn.execute("SELECT assigned_group FROM incidents WHERE number='INC0010009'").fetchone()
+    conn.close()
     assert row == ("DBA-Team",)
 
 
@@ -55,11 +57,13 @@ async def test_denied_write_is_not_executed(tmp_path):
     tools = await mcp_client(db).get_tools()
     model = scripted_create()
     model.script.insert(2, AIMessage(content="I would have created an incident for DBA-Team."))
-    graph = build_graph(model, tools, approval="ask", checkpointer=MemorySaver())
+    graph = build_graph(model, tools, approval="ask", checkpointer=InMemorySaver())
     config = {"configurable": {"thread_id": "t1"}}
     paused = await graph.ainvoke({"messages": [("user", "db-prod-03 is down")]}, config)
     pending = paused["__interrupt__"][0].value["pending_writes"]
     assert pending[0]["tool"] == "create_incident"
     await graph.ainvoke(Command(resume="deny"), config)
-    count = sqlite3.connect(db).execute("SELECT COUNT(*) FROM incidents").fetchone()[0]
+    conn = sqlite3.connect(db)
+    count = conn.execute("SELECT COUNT(*) FROM incidents").fetchone()[0]
+    conn.close()
     assert count == 8
