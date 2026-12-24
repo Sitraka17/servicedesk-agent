@@ -1,0 +1,204 @@
+# Console output of the demo, captured on 2026-12-24 (local time, the times below are UTC) on a Mac with
+# Docker in a colima VM (2 CPUs, 3 GB of memory). Real Zabbix 8.0.1, official images, empty database at the start.
+# Nothing is edited except the API token, replaced by <token>. The two export lines are what seed.py
+# prints on stdout and what eval loads. Lines starting with "# measured" and the two "# Sequence" titles
+# come from the capture script. Sequence A is an ordinary morning, sequence B is the storm.
+# The whole session ran in less than a minute. Between four and five minutes after the start, the built-in host
+# "Zabbix server" of the official image raises a problem of its own (no agent runs next to it), which
+# this capture is too short to show. See README.md in this folder.
+
+$ docker compose -f deploy/zabbix/docker-compose.yml up -d 2>&1 | grep -v -e Creat -e Waiting -e Starting
+ Container servicedesk-zabbix-postgres-server-1 Started 
+ Container servicedesk-zabbix-postgres-server-1 Healthy 
+ Container servicedesk-zabbix-zabbix-server-1 Started 
+ Container servicedesk-zabbix-zabbix-web-1 Started 
+
+$ eval "$(uv run python -m deploy.zabbix.seed)"
+Waiting for Zabbix at http://127.0.0.1:8080, up to 300 s...
+Zabbix 8.0.1 answered after 9 s.
+9 hosts (9 new), 19 checks (19 items and 19 triggers new) in the host group 'Service desk demo'.
+API token 'servicedesk-agent demo' is valid for 7 days. Load the two lines below with eval.
+export ZABBIX_URL=http://127.0.0.1:8080
+export ZABBIX_TOKEN=<token>
+
+# measured: 'up -d' returned after 7 s (images already pulled), the seed was done 33 s after the start of 'up -d'.
+
+$ docker compose -f deploy/zabbix/docker-compose.yml ps --format '{{.Service}}  {{.Image}}  {{.Status}}  {{.Ports}}'
+postgres-server  postgres:16-alpine  Up 31 seconds (healthy)  5432/tcp
+zabbix-server  zabbix/zabbix-server-pgsql:alpine-8.0.1  Up 26 seconds  127.0.0.1:10051->10051/tcp
+zabbix-web  zabbix/zabbix-web-nginx-pgsql:alpine-8.0.1  Up 26 seconds (healthy)  8081/tcp, 127.0.0.1:8080->8080/tcp, 8443/tcp
+
+# Sequence A: an ordinary bad morning
+
+$ rm -f snow.db
+
+$ uv run python -m deploy.zabbix.fire
+Sent 4 values (1, problem) for 3 hosts to 127.0.0.1:10051: 4 processed, 0 failed.
+  00:03  Warning      db-prod-03       No backup for 48 hours
+  00:03  Average      mail-relay-02    Outbound mail queue above 500 messages
+  00:03  Warning      mail-relay-02    TLS certificate expires in 7 days
+  00:03  Warning      web-portal-01    Response time above 5 s
+Zabbix shows 4 open problems on 3 hosts.
+
+$ uv run python -m zabbix_mcp.sync --dry-run
+{"action": "created", "ci": "db-prod-03", "incident": "INC0010009", "alerts": ["No backup for 48 hours"]}
+{"action": "created", "ci": "mail-relay-02", "incident": "INC0010010", "alerts": ["Outbound mail queue above 500 messages", "TLS certificate expires in 7 days"]}
+{"action": "noted", "ci": "web-portal-01", "incident": "INC0010005", "alerts": ["Response time above 5 s"]}
+{"action": "acknowledge", "incident": "INC0010009", "event_ids": ["2"], "message": "Tracked in incident INC0010009 (opened or updated by the service desk sync)."}
+{"action": "acknowledge", "incident": "INC0010010", "event_ids": ["3", "4"], "message": "Tracked in incident INC0010010 (opened or updated by the service desk sync)."}
+{"action": "acknowledge", "incident": "INC0010005", "event_ids": ["5"], "message": "Tracked in incident INC0010005 (opened or updated by the service desk sync)."}
+4 problems in, 2 incidents would be created, 1 would be updated, 0 problems would be folded as symptoms of a probable root cause, 4 problems would be acknowledged, 0 on hosts missing from the CMDB.
+Dry run: nothing was written, neither to the incidents nor to Zabbix.
+
+$ uv run python -m zabbix_mcp.sync
+{"action": "created", "ci": "db-prod-03", "incident": "INC0010009", "alerts": ["No backup for 48 hours"]}
+{"action": "created", "ci": "mail-relay-02", "incident": "INC0010010", "alerts": ["Outbound mail queue above 500 messages", "TLS certificate expires in 7 days"]}
+{"action": "noted", "ci": "web-portal-01", "incident": "INC0010005", "alerts": ["Response time above 5 s"]}
+{"action": "acknowledge", "incident": "INC0010009", "event_ids": ["2"], "message": "Tracked in incident INC0010009 (opened or updated by the service desk sync).", "confirmed": ["2"]}
+{"action": "acknowledge", "incident": "INC0010010", "event_ids": ["3", "4"], "message": "Tracked in incident INC0010010 (opened or updated by the service desk sync).", "confirmed": ["3", "4"]}
+{"action": "acknowledge", "incident": "INC0010005", "event_ids": ["5"], "message": "Tracked in incident INC0010005 (opened or updated by the service desk sync).", "confirmed": ["5"]}
+4 problems in, 2 incidents created, 1 updated, 0 problems folded as symptoms of a probable root cause, 4 of 4 problems acknowledged, 0 on hosts missing from the CMDB.
+
+$ uv run python -m zabbix_mcp.sync
+0 problems in, 0 incidents created, 0 updated, 0 problems folded as symptoms of a probable root cause, 0 of 0 problems acknowledged, 0 on hosts missing from the CMDB.
+
+$ sqlite3 -header -column snow.db "SELECT number, ci, priority, state, short_description FROM incidents WHERE number > 'INC0010008' OR work_notes LIKE '%zabbix%'"
+  number         ci        priority     state                        short_description
+----------  -------------  --------  -----------  -------------------------------------------------------
+INC0010005  web-portal-01         1  In Progress  Web portal returns 502
+INC0010009  db-prod-03            4  New          No backup for 48 hours
+INC0010010  mail-relay-02         3  New          Outbound mail queue above 500 messages (+1 other alert)
+
+$ sqlite3 -header -column snow.db "SELECT host, name, severity, status, incident FROM alerts"
+    host                        name                   severity  status   incident
+-------------  --------------------------------------  --------  ------  ----------
+db-prod-03     No backup for 48 hours                         4  firing  INC0010009
+mail-relay-02  Outbound mail queue above 500 messages         3  firing  INC0010010
+mail-relay-02  TLS certificate expires in 7 days              4  firing  INC0010010
+web-portal-01  Response time above 5 s                        4  firing  INC0010005
+
+$ uv run python -m deploy.zabbix.fire --resolve
+Sent 19 values (0, all clear) for 9 hosts to 127.0.0.1:10051: 19 processed, 0 failed.
+Zabbix shows 0 open problems on 0 hosts.
+
+$ uv run python -m zabbix_mcp.sync
+{"action": "cleared", "ci": "db-prod-03", "alert": "No backup for 48 hours", "incident": "INC0010009", "detail": "all alerts cleared"}
+{"action": "cleared", "ci": "mail-relay-02", "alert": "Outbound mail queue above 500 messages", "incident": "INC0010010", "detail": ""}
+{"action": "cleared", "ci": "mail-relay-02", "alert": "TLS certificate expires in 7 days", "incident": "INC0010010", "detail": "all alerts cleared"}
+{"action": "cleared", "ci": "web-portal-01", "alert": "Response time above 5 s", "incident": "INC0010005", "detail": "all alerts cleared"}
+0 problems in, 0 incidents created, 0 updated, 0 problems folded as symptoms of a probable root cause, 0 of 0 problems acknowledged, 0 on hosts missing from the CMDB. 4 checks cleared.
+
+$ sqlite3 -header -column snow.db "SELECT host, name, status, incident FROM alerts"
+    host                        name                    status    incident
+-------------  --------------------------------------  --------  ----------
+db-prod-03     No backup for 48 hours                  resolved  INC0010009
+mail-relay-02  Outbound mail queue above 500 messages  resolved  INC0010010
+mail-relay-02  TLS certificate expires in 7 days       resolved  INC0010010
+web-portal-01  Response time above 5 s                 resolved  INC0010005
+
+$ sqlite3 snow.db "SELECT number, work_notes FROM incidents WHERE work_notes LIKE '%zabbix%'"
+INC0010005|[2026-12-24 00:03] New alerts on web-portal-01: [zabbix] Response time above 5 s: Response time above 5 s (2026-12-24 00:03)
+[2026-12-24 00:03] Alert cleared: Response time above 5 s on web-portal-01. No alert is firing on this incident anymore, it can probably be resolved.
+
+$ uv run python -m zabbix_mcp.sync
+0 problems in, 0 incidents created, 0 updated, 0 problems folded as symptoms of a probable root cause, 0 of 0 problems acknowledged, 0 on hosts missing from the CMDB.
+
+# Sequence B: the storm, db-prod-01 goes down
+
+$ rm -f snow.db
+
+$ uv run python -m deploy.zabbix.fire --storm
+Sent 12 values (1, problem) for 5 hosts to 127.0.0.1:10051: 12 processed, 0 failed.
+  00:03  Disaster     db-prod-01       Database server is unreachable
+  00:03  High         db-prod-01       Database is not accepting connections
+  00:03  High         db-prod-03       Replication from db-prod-01 is broken
+  00:03  High         app-payroll-01   Payroll cannot connect to its database
+  00:03  Average      app-payroll-01   Payroll job queue is growing
+  00:03  Average      mail-ex-01       Mail journal database is unreachable
+  00:03  Average      mail-ex-01       Mail queue above 500 messages
+  00:03  High         web-portal-01    Customer portal returns HTTP 5xx
+  00:03  Average      web-portal-01    Database connection pool is exhausted
+  00:03  Average      web-portal-01    Login failures above 20 %
+  00:03  Warning      web-portal-01    Response time above 5 s
+  00:03  Warning      app-payroll-01   Response time above 5 s
+Zabbix shows 12 open problems on 5 hosts.
+
+$ uv run python -m zabbix_mcp.sync --no-fold --dry-run
+{"action": "noted", "ci": "db-prod-01", "incident": "INC0010003", "alerts": ["Database server is unreachable", "Database is not accepting connections"]}
+{"action": "created", "ci": "db-prod-03", "incident": "INC0010009", "alerts": ["Replication from db-prod-01 is broken"]}
+{"action": "noted", "ci": "app-payroll-01", "incident": "INC0010001", "alerts": ["Payroll cannot connect to its database", "Payroll job queue is growing", "Response time above 5 s"]}
+{"action": "noted", "ci": "mail-ex-01", "incident": "INC0010004", "alerts": ["Mail journal database is unreachable", "Mail queue above 500 messages"]}
+{"action": "noted", "ci": "web-portal-01", "incident": "INC0010005", "alerts": ["Customer portal returns HTTP 5xx", "Database connection pool is exhausted", "Login failures above 20 %", "Response time above 5 s"]}
+{"action": "acknowledge", "incident": "INC0010003", "event_ids": ["10", "11"], "message": "Tracked in incident INC0010003 (opened or updated by the service desk sync)."}
+{"action": "acknowledge", "incident": "INC0010009", "event_ids": ["12"], "message": "Tracked in incident INC0010009 (opened or updated by the service desk sync)."}
+{"action": "acknowledge", "incident": "INC0010001", "event_ids": ["13", "14", "21"], "message": "Tracked in incident INC0010001 (opened or updated by the service desk sync)."}
+{"action": "acknowledge", "incident": "INC0010004", "event_ids": ["15", "16"], "message": "Tracked in incident INC0010004 (opened or updated by the service desk sync)."}
+{"action": "acknowledge", "incident": "INC0010005", "event_ids": ["17", "18", "19", "20"], "message": "Tracked in incident INC0010005 (opened or updated by the service desk sync)."}
+12 problems in, 1 incidents would be created, 4 would be updated, 0 problems would be folded as symptoms of a probable root cause, 12 problems would be acknowledged, 0 on hosts missing from the CMDB.
+Dry run: nothing was written, neither to the incidents nor to Zabbix.
+
+$ uv run python -m zabbix_mcp.sync
+{"action": "created", "ci": "db-prod-01", "incident": "INC0010009", "alerts": ["Database server is unreachable", "Database is not accepting connections"], "probable_root_cause": true, "folded": 10, "symptoms": {"app-payroll-01": ["Payroll cannot connect to its database", "Payroll job queue is growing", "Response time above 5 s"], "db-prod-03": ["Replication from db-prod-01 is broken"], "mail-ex-01": ["Mail journal database is unreachable", "Mail queue above 500 messages"], "web-portal-01": ["Customer portal returns HTTP 5xx", "Database connection pool is exhausted", "Login failures above 20 %", "Response time above 5 s"]}}
+Folding: 10 problems on app-payroll-01, db-prod-03, mail-ex-01, web-portal-01 go to INC0010009 on db-prod-01, the server they depend on (a dependency rule, not a diagnosis).
+{"action": "acknowledge", "incident": "INC0010009", "event_ids": ["10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21"], "message": "Tracked in incident INC0010009 (opened or updated by the service desk sync).", "confirmed": ["10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21"]}
+12 problems in, 1 incidents created, 0 updated, 10 problems folded as symptoms of a probable root cause, 12 of 12 problems acknowledged, 0 on hosts missing from the CMDB.
+
+$ uv run python -m zabbix_mcp.sync
+0 problems in, 0 incidents created, 0 updated, 0 problems folded as symptoms of a probable root cause, 0 of 0 problems acknowledged, 0 on hosts missing from the CMDB.
+
+$ sqlite3 -header -column snow.db "SELECT number, ci, priority, state, assigned_group FROM incidents WHERE number > 'INC0010008' OR work_notes LIKE '%zabbix%'"
+  number        ci      priority  state  assigned_group
+----------  ----------  --------  -----  --------------
+INC0010009  db-prod-01         1  New    DBA-Team
+
+$ sqlite3 snow.db "SELECT short_description || char(10) || description FROM incidents WHERE number = 'INC0010009'"
+Database server is unreachable (probable root cause, 12 alerts on 5 servers)
+Probable root cause: db-prod-01. 12 new alerts on 5 servers, and the 4 other servers depend on db-prod-01 in the CMDB, directly or through another server. This comes from a dependency rule, not from a diagnosis: check db-prod-01 first.
+Alerts on db-prod-01:
+- [zabbix] Database server is unreachable (2026-12-24 00:03)
+- [zabbix] Database is not accepting connections (2026-12-24 00:03)
+Symptoms on the servers that depend on db-prod-01:
+app-payroll-01:
+- [zabbix] Payroll cannot connect to its database (2026-12-24 00:03)
+- [zabbix] Payroll job queue is growing (2026-12-24 00:03)
+- [zabbix] Response time above 5 s (2026-12-24 00:03)
+db-prod-03:
+- [zabbix] Replication from db-prod-01 is broken (2026-12-24 00:03)
+mail-ex-01:
+- [zabbix] Mail journal database is unreachable (2026-12-24 00:03)
+- [zabbix] Mail queue above 500 messages (2026-12-24 00:03)
+web-portal-01:
+- [zabbix] Customer portal returns HTTP 5xx (2026-12-24 00:03)
+- [zabbix] Database connection pool is exhausted (2026-12-24 00:03)
+- [zabbix] Login failures above 20 % (2026-12-24 00:03)
+- [zabbix] Response time above 5 s (2026-12-24 00:03)
+Already open on db-prod-01 and left as it is: INC0010003 (Slow queries on db-prod-01).
+
+$ uv run python -m deploy.zabbix.fire --resolve
+Sent 19 values (0, all clear) for 9 hosts to 127.0.0.1:10051: 19 processed, 0 failed.
+Zabbix shows 0 open problems on 0 hosts.
+
+$ uv run python -m zabbix_mcp.sync
+{"action": "cleared", "ci": "db-prod-01", "alert": "Database server is unreachable", "incident": "INC0010009", "detail": ""}
+{"action": "cleared", "ci": "db-prod-01", "alert": "Database is not accepting connections", "incident": "INC0010009", "detail": "all alerts cleared"}
+{"action": "cleared", "ci": "app-payroll-01", "alert": "Payroll cannot connect to its database", "incident": "INC0010009", "symptom": true, "detail": "all alerts cleared"}
+{"action": "cleared", "ci": "app-payroll-01", "alert": "Payroll job queue is growing", "incident": "INC0010009", "symptom": true, "detail": "all alerts cleared"}
+{"action": "cleared", "ci": "app-payroll-01", "alert": "Response time above 5 s", "incident": "INC0010009", "symptom": true, "detail": "all alerts cleared"}
+{"action": "cleared", "ci": "db-prod-03", "alert": "Replication from db-prod-01 is broken", "incident": "INC0010009", "symptom": true, "detail": "all alerts cleared"}
+{"action": "cleared", "ci": "mail-ex-01", "alert": "Mail journal database is unreachable", "incident": "INC0010009", "symptom": true, "detail": "all alerts cleared"}
+{"action": "cleared", "ci": "mail-ex-01", "alert": "Mail queue above 500 messages", "incident": "INC0010009", "symptom": true, "detail": "all alerts cleared"}
+{"action": "cleared", "ci": "web-portal-01", "alert": "Customer portal returns HTTP 5xx", "incident": "INC0010009", "symptom": true, "detail": "all alerts cleared"}
+{"action": "cleared", "ci": "web-portal-01", "alert": "Database connection pool is exhausted", "incident": "INC0010009", "symptom": true, "detail": "all alerts cleared"}
+{"action": "cleared", "ci": "web-portal-01", "alert": "Login failures above 20 %", "incident": "INC0010009", "symptom": true, "detail": "all alerts cleared"}
+{"action": "cleared", "ci": "web-portal-01", "alert": "Response time above 5 s", "incident": "INC0010009", "symptom": true, "detail": "all alerts cleared"}
+0 problems in, 0 incidents created, 0 updated, 0 problems folded as symptoms of a probable root cause, 0 of 0 problems acknowledged, 0 on hosts missing from the CMDB. 12 checks cleared.
+
+$ sqlite3 snow.db "SELECT number, state, work_notes FROM incidents WHERE number = 'INC0010009'"
+INC0010009|New|[2026-12-24 00:03] Alert cleared: Database server is unreachable on db-prod-01.
+[2026-12-24 00:03] Alert cleared: Database is not accepting connections on db-prod-01. No alert is firing on this incident anymore, it can probably be resolved.
+[2026-12-24 00:03] Symptoms cleared: 10 alert(s) on 4 server(s) (app-payroll-01: Payroll cannot connect to its database, Payroll job queue is growing, Response time above 5 s; db-prod-03: Replication from db-prod-01 is broken; mail-ex-01: Mail journal database is unreachable, Mail queue above 500 messages; web-portal-01: Customer portal returns HTTP 5xx, Database connection pool is exhausted, Login failures above 20 %, Response time above 5 s).
+
+$ uv run python -m zabbix_mcp.sync
+0 problems in, 0 incidents created, 0 updated, 0 problems folded as symptoms of a probable root cause, 0 of 0 problems acknowledged, 0 on hosts missing from the CMDB.
+
+# measured: the whole sequence took 48 s from the start of 'up -d'.

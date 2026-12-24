@@ -1,0 +1,60 @@
+# Local Zabbix for the demo: PostgreSQL, server, web frontend. Official images, nothing else.
+# Zabbix 8.0 LTS by default; ZABBIX_TAG=alpine-7.0-latest gives the previous LTS, the demo runs on both.
+# Everything listens on 127.0.0.1 only. The database password is a local default, change it with
+# ZABBIX_DB_PASSWORD; the database itself is not published at all.
+#
+#   docker compose -f deploy/zabbix/docker-compose.yml up -d
+#   docker compose -f deploy/zabbix/docker-compose.yml down -v     # stop and delete the data
+
+name: servicedesk-zabbix
+
+x-db: &db
+  POSTGRES_USER: zabbix
+  POSTGRES_PASSWORD: ${ZABBIX_DB_PASSWORD:-zabbix}
+  POSTGRES_DB: zabbix
+
+services:
+  postgres-server:
+    image: postgres:16-alpine
+    environment: *db
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U zabbix -d zabbix"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  zabbix-server:
+    image: zabbix/zabbix-server-pgsql:${ZABBIX_TAG:-alpine-8.0.1}
+    init: true
+    environment:
+      <<: *db
+      DB_SERVER_HOST: postgres-server
+      ZBX_CACHEUPDATEFREQUENCY: 10   # seconds until a new item or trigger is known to the server
+    ports:
+      - "127.0.0.1:10051:10051"      # trapper, where fire.py sends its values
+    depends_on:
+      postgres-server:
+        condition: service_healthy
+
+  zabbix-web:
+    image: zabbix/zabbix-web-nginx-pgsql:${ZABBIX_TAG:-alpine-8.0.1}
+    environment:
+      <<: *db
+      DB_SERVER_HOST: postgres-server
+      ZBX_SERVER_HOST: zabbix-server
+      PHP_TZ: Europe/Luxembourg
+    ports:
+      - "127.0.0.1:8080:8080"        # web interface and API (api_jsonrpc.php)
+    depends_on:
+      - zabbix-server
+    healthcheck:
+      test: ["CMD", "curl", "-fs", "http://localhost:8080/ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 40s
+
+volumes:
+  pgdata:
