@@ -83,7 +83,7 @@ What is verified and what is not:
 - Verified on a real Zabbix 8.0.1 and 7.0.33: the numbers above, the incident text, the second run that finds nothing to do, and the notes after everything clears. Both captures are in `deploy/zabbix/`.
 - Verified offline: 30 tests on the rule and its edge cases (`tests/test_fold.py`) and 9 on the storm through a fake Zabbix (`tests/test_zabbix_storm.py`).
 - Not verified: I have no model score for cases 21 to 29. The storm is case 29, and I only played it with scripted agents, which checks the case and the grader and not a model. I also did not measure whether the new sync tool changes how a model handles cases 21 to 28.
-- Not verified: the CI workflow in its present form has not run on GitHub. I ran its offline commands on my laptop.
+- Verified on GitHub Actions: the offline tier (239 tests). Not verified there: the evaluation tier in its present form, which needs a model key and has not run since the Zabbix cases were added.
 
 ## Architecture
 
