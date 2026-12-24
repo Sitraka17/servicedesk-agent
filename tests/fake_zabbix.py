@@ -14,11 +14,26 @@ Where the two versions differ, the fake takes the stricter one:
 - problem.get, event.get and event.acknowledge refuse a parameter they do not know on both versions
   (host.get ignores it on both). The fake also refuses the real parameters it does not implement, so a
   test cannot pass on a filter that the fake would silently ignore.
+item.get and history.get, added for predict/zabbix.py, were compared with a real Zabbix 8.0.1 only:
+- history.get reads one table per value type and the default is the unsigned one, so a float item asked
+  without "history": 0 returns an empty list and no error. It refuses a parameter it does not know and a
+  sortfield other than itemid, clock or ns. Everything comes back as strings, a float as its short form
+  ("64.4", not "64.4000"). time_till includes its second.
+- item.get ignores a parameter it does not know, like host.get. The fake refuses it, for the same reason
+  as above. It refuses to sort by value_type ('Sorting by field "value_type" not allowed.'); name and key_ work.
+- A value sent to the trapper port without "ns" gets one from the server, counting up inside a request.
+  The fake counts up per item.
+item.create and the trapper port (start_trapper) are there for deploy/zabbix/metrics.py: the server takes
+values with a "clock" in the past and answers with the counters of the sender protocol. A value for an
+item it does not know counts as failed.
 One thing the real server does and the fake does not: asked to acknowledge (action 6) a problem that is
 acknowledged already, both versions record the message only (action 4) and return the event id.
 """
 
 import json
+import socket
+import socketserver
+import struct
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -34,6 +49,10 @@ PARAMS = {
                     "suppressed", "hostids", "eventids", "limit"},
     "event.get": {"eventids", "output", "selectHosts"},
     "event.acknowledge": {"eventids", "action", "message"},
+    "item.get": {"hostids", "filter", "output", "sortfield", "limit"},
+    "item.create": {"hostid", "name", "key_", "type", "value_type", "units", "history", "trapper_hosts", "delay",
+                    "params"},
+    "history.get": {"output", "history", "itemids", "time_from", "time_till", "sortfield", "sortorder", "limit"},
 }
 
 
@@ -48,12 +67,15 @@ class FakeZabbix:
         self.hosts: dict[str, dict] = {}
         self.problems: list[dict] = []
         self.acknowledgements: list[dict] = []
+        self.items: dict[str, dict] = {}                         # itemid -> item
+        self.history: dict[str, list[tuple[int, int, float]]] = {}  # itemid -> (clock, ns, value)
         self.calls: list[str] = []
         self.authorizations: list[tuple[str, str]] = []  # (method, Authorization header) of every call
         self.http_status = 200      # set to 500 to simulate a broken frontend
         self.raw_body = None        # set to bytes to answer something that is not JSON
         self._next_id = 100
         self._httpd = None
+        self._trapper = None
 
     # test data
 
@@ -93,6 +115,22 @@ class FakeZabbix:
             "tags": [{"tag": t, "value": v} for t, v in tags],
         })
         return eventid
+
+    def add_item(self, host: str, key: str, name: str = "", value_type: str = "0", units: str = "") -> str:
+        """value_type "0" is a float item, "3" an unsigned one, "4" text. The host is created when it is new."""
+        if host not in self.hosts:
+            self.add_host(host)
+        itemid = self._id()
+        self.items[itemid] = {"itemid": itemid, "hostid": self.hosts[host]["hostid"], "name": name or key,
+                              "key_": key, "value_type": value_type, "units": units}
+        self.history[itemid] = []
+        return itemid
+
+    def add_history(self, itemid: str, points):
+        """points: (clock, value) pairs, in any order."""
+        rows = self.history[itemid]
+        for clock, value in points:
+            rows.append((int(clock), len(rows), value))
 
     def resolve(self, eventid: str) -> str:
         """The check is fine again: the problem leaves the list (problem.get with recent false). Returns its trigger id."""
@@ -147,6 +185,58 @@ class FakeZabbix:
                 out.append(h)
         return out
 
+    def _item_get(self, p: dict) -> list[dict]:
+        rows = [i for i in self.items.values() if "hostids" not in p or i["hostid"] in [str(h) for h in p["hostids"]]]
+        for field, wanted in (p.get("filter") or {}).items():
+            wanted = [str(w) for w in (wanted if isinstance(wanted, list) else [wanted])]
+            rows = [i for i in rows if str(i.get(field)) in wanted]
+        if p.get("sortfield"):
+            if p["sortfield"] not in ("itemid", "name", "key_", "delay", "history", "trends", "type", "status"):
+                raise ApiError(APPLICATION, f'Sorting by field "{p["sortfield"]}" not allowed.')
+            rows = sorted(rows, key=lambda i: i.get(p["sortfield"], ""))
+        if p.get("limit"):
+            rows = rows[:int(p["limit"])]
+        fields = p.get("output", "extend")
+        return [{k: v for k, v in i.items() if fields == "extend" or k in fields or k == "itemid"} for i in rows]
+
+    def _history_get(self, p: dict) -> list[dict]:
+        """Like the real one, it reads one table per value type and the default is 3, the unsigned one."""
+        table = str(p.get("history", 3))
+        if p.get("sortfield", "clock") not in ("itemid", "clock", "ns"):
+            raise ApiError(INVALID_PARAMS, 'Invalid parameter "/sortfield/1": value must be one of "itemid", "clock", "ns".')
+        ids = [str(i) for i in (p["itemids"] if isinstance(p.get("itemids"), list) else [p.get("itemids")])]
+        rows = [(itemid, clock, ns, value) for itemid in ids if self.items.get(itemid, {}).get("value_type") == table
+                for clock, ns, value in self.history[itemid]
+                if clock >= int(p.get("time_from", 0)) and ("time_till" not in p or clock <= int(p["time_till"]))]
+        rows = sorted(rows, key=lambda r: (r[1], r[2]), reverse=p.get("sortorder") == "DESC")
+        if p.get("limit"):
+            rows = rows[:int(p["limit"])]
+        return [{"itemid": itemid, "clock": str(clock), "value": f"{value:.15g}" if table == "0" else str(int(value)),
+                 "ns": str(ns)} for itemid, clock, ns, value in rows]
+
+    def _item_create(self, p: dict) -> dict:
+        host = next((h for h in self.hosts.values() if h["hostid"] == str(p.get("hostid"))), None)
+        if host is None:
+            raise ApiError(APPLICATION, "No permissions to referred object or it does not exist!")
+        itemid = self.add_item(host["host"], p["key_"], p.get("name", ""), str(p.get("value_type", 3)), p.get("units", ""))
+        self.items[itemid].update({k: str(p[k]) for k in ("type", "history", "trapper_hosts") if k in p})
+        return {"itemids": [itemid]}
+
+    def take_values(self, request: dict) -> dict:
+        """What the trapper port does with one "sender data" request: store what it knows, count the rest as failed."""
+        by_key = {(h["host"], i["key_"]): i["itemid"] for i in self.items.values()
+                  for h in self.hosts.values() if h["hostid"] == i["hostid"]}
+        processed = failed = 0
+        for value in request.get("data", []):
+            itemid = by_key.get((value.get("host"), value.get("key")))
+            if itemid is None:
+                failed += 1
+                continue
+            self.add_history(itemid, [(value.get("clock", 1798081920), float(value["value"]))])
+            processed += 1
+        return {"response": "success", "info": f"processed: {processed}; failed: {failed}; "
+                                               f"total: {processed + failed}; seconds spent: 0.000100"}
+
     def _event_acknowledge(self, p: dict):
         for required in ("eventids", "action"):
             if required not in p:
@@ -181,7 +271,9 @@ class FakeZabbix:
         if authorization != f"Bearer {TOKEN}":
             return error(INVALID_PARAMS, "Not authorized.")
         methods = {"problem.get": self._problem_get, "event.get": self._event_get,
-                   "host.get": self._host_get, "event.acknowledge": self._event_acknowledge}
+                   "host.get": self._host_get, "event.acknowledge": self._event_acknowledge,
+                   "item.get": self._item_get, "history.get": self._history_get,
+                   "item.create": self._item_create}
         if method not in methods:
             api = method.split(".")[0]
             known = api in {m.split(".")[0] for m in methods}
@@ -223,6 +315,23 @@ class FakeZabbix:
         threading.Thread(target=self._httpd.serve_forever, daemon=True).start()
         return f"http://127.0.0.1:{self._httpd.server_address[1]}"
 
+    def start_trapper(self) -> int:
+        """The trapper port: the Zabbix sender protocol on a free localhost port. Returns the port."""
+        fake = self
+
+        class Trapper(socketserver.BaseRequestHandler):
+            def handle(self):
+                _magic, _flags, length, _reserved = struct.unpack("<4sBII", self.request.recv(13, socket.MSG_WAITALL))
+                answer = json.dumps(fake.take_values(json.loads(self.request.recv(length, socket.MSG_WAITALL)))).encode()
+                self.request.sendall(b"ZBXD\x01" + struct.pack("<II", len(answer), 0) + answer)
+
+        self._trapper = socketserver.ThreadingTCPServer(("127.0.0.1", 0), Trapper)
+        threading.Thread(target=self._trapper.serve_forever, daemon=True).start()
+        return self._trapper.server_address[1]
+
     def stop(self):
         self._httpd.shutdown()
         self._httpd.server_close()
+        if self._trapper:
+            self._trapper.shutdown()
+            self._trapper.server_close()

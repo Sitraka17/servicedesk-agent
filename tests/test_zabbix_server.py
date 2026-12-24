@@ -14,9 +14,10 @@ def zabbix(monkeypatch):
     fake.stop()
 
 
-async def test_four_tools_that_do_not_collide_with_servicenow():
+async def test_five_tools_that_do_not_collide_with_servicenow():
     names = {t.name for t in await server.mcp.list_tools()}
-    assert names == {"list_zabbix_problems", "get_zabbix_host", "acknowledge_zabbix_problem", "sync_zabbix_problems"}
+    assert names == {"list_zabbix_problems", "get_zabbix_host", "acknowledge_zabbix_problem", "sync_zabbix_problems",
+                     "predict_zabbix_metric"}
     assert not names & {t.name for t in await servicenow.mcp.list_tools()}
     assert server.WRITE_TOOLS == {"acknowledge_zabbix_problem", "sync_zabbix_problems"}
 

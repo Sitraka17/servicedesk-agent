@@ -12,6 +12,10 @@ Rules, in this order, for each server (CI) in a batch:
      tracks alerts, that one is updated. If not, a new one is opened even when a person has another
      ticket open on the root, which is named in the text and left alone.
      Servers that do not depend on the root keep rules 2 and 3. See probable_roots for the edge cases.
+     A prediction (source "prediction", from predict/zabbix.py) follows rules 2 and 3 too, but a real alert
+     never joins an incident that a prediction opened: it gets its own, with its own priority, and the
+     text names the prediction incident. A person's ticket that got the note of a prediction is an
+     ordinary ticket.
   5. A resolved alert adds a note to its incident. Closing the incident stays a human decision, also
      when the root's own alert clears while symptoms still fire. Cleared symptoms get one note per
      batch on the root incident, not one per alert. An incident that a person resolved already gets
@@ -47,6 +51,7 @@ from . import server, store
 
 # Priority 1 critical ... 4 low, same scale as incidents.
 PROMETHEUS_SEVERITY = {"critical": 1, "page": 1, "high": 2, "major": 2, "warning": 3, "minor": 3, "info": 4, "none": 4}
+PREDICTION = "prediction"  # source of predict/zabbix.py. A forecast is not an alert: it never counts for folding.
 ZABBIX_SEVERITY = {"disaster": 1, "high": 2, "average": 3, "warning": 4, "information": 4, "not classified": 4}
 
 
@@ -111,13 +116,23 @@ def ci_for_host(host: str, conn) -> tuple[str, str] | None:
     return (row["name"], row["environment"]) if row else None
 
 
-def open_incident_on(ci: str, conn) -> str | None:
+def opened_by_prediction(conn) -> set[str]:
+    """The incidents that a prediction opened: the monitoring is the caller and every alert they track is a prediction.
+
+    A person's ticket that only got the note of a prediction is not one of them.
+    """
+    return {r[0] for r in conn.execute(
+        "SELECT i.number FROM incidents i JOIN alerts a ON a.incident = i.number WHERE i.caller = 'monitoring'"
+        " GROUP BY i.number HAVING SUM(a.source != ?) = 0", (PREDICTION,))}
+
+
+def open_incident_on(ci: str, conn, skip: set[str] = frozenset()) -> str | None:
     states = ",".join("?" * len(store.OPEN_STATES))
-    row = conn.execute(
-        f"SELECT number FROM incidents WHERE ci = ? AND state IN ({states}) ORDER BY priority, number LIMIT 1",
+    rows = conn.execute(
+        f"SELECT number FROM incidents WHERE ci = ? AND state IN ({states}) ORDER BY priority, number",
         (ci, *store.OPEN_STATES),
-    ).fetchone()
-    return row["number"] if row else None
+    )
+    return next((r["number"] for r in rows if r["number"] not in skip), None)
 
 
 # A server is only named as the probable root cause when at least this many other servers that
@@ -192,19 +207,20 @@ def storm_text(root: str, own: list[Alert], symptoms: dict[str, list[Alert]], al
     return "\n".join(lines)
 
 
-def alert_incident_on(ci: str, conn) -> str | None:
+def alert_incident_on(ci: str, conn, skip: set[str] = frozenset()) -> str | None:
     """The open incident on this server that already tracks alerts, if any.
 
     An incident on another server that holds an alert of this one (folded there as a symptom) does not count.
+    skip is for the incidents a prediction opened, which a real alert must not join.
     """
     states = ",".join("?" * len(store.OPEN_STATES))
-    row = conn.execute(
+    rows = conn.execute(
         f"SELECT i.number FROM incidents i JOIN alerts a ON a.incident = i.number WHERE i.ci = ?"
         f" AND i.state IN ({states}) ORDER BY (a.ci = i.ci AND a.status = 'firing') DESC, a.status = 'firing' DESC,"
-        f" i.priority, i.number LIMIT 1",
+        f" i.priority, i.number",
         (ci, *store.OPEN_STATES),
-    ).fetchone()
-    return row["number"] if row else None
+    )
+    return next((r["number"] for r in rows if r["number"] not in skip), None)
 
 
 def _track(alerts: list[tuple[str, Alert]], number: str):
@@ -227,7 +243,7 @@ def _fold(root: str, own: list[Alert], symptoms: dict[str, list[Alert]]) -> dict
     states = ",".join("?" * len(store.OPEN_STATES))
     with store.connect() as conn:
         env_of = {r["name"]: r["environment"] for r in conn.execute("SELECT name, environment FROM cmdb_ci")}
-        existing = alert_incident_on(root, conn)
+        existing = alert_incident_on(root, conn, opened_by_prediction(conn))  # a storm never joins a forecast
         also_open = [f"{r['number']} ({r['short_description']})" for r in conn.execute(
             f"SELECT number, short_description FROM incidents WHERE ci = ? AND state IN ({states}) ORDER BY number",
             (root, *store.OPEN_STATES)) if r["number"] != existing]
@@ -235,8 +251,9 @@ def _fold(root: str, own: list[Alert], symptoms: dict[str, list[Alert]]) -> dict
         # root when its earlier alerts are tracked by the incident of another server.
         earlier = [dict(r) for r in conn.execute(
             f"SELECT a.ci, a.name, a.severity, a.incident FROM alerts a JOIN incidents i ON i.number = a.incident"
-            f" WHERE a.status = 'firing' AND i.state IN ({states}) AND {'a.incident' if existing else 'a.ci'} = ?"
-            f" ORDER BY a.severity, a.name", (*store.OPEN_STATES, existing or root))]
+            f" WHERE a.status = 'firing' AND a.source != ? AND i.state IN ({states})"
+            f" AND {'a.incident' if existing else 'a.ci'} = ? ORDER BY a.severity, a.name",
+            (PREDICTION, *store.OPEN_STATES, existing or root))]
     # Capped alert by alert: a production symptom keeps its severity when the root is a test box.
     priority = min([_capped(a.severity, env_of[ci]) for ci, a in new]
                    + [_capped(e["severity"], env_of.get(e["ci"], "production")) for e in earlier])
@@ -298,7 +315,7 @@ def ingest(alerts: list[Alert], fold: bool = True) -> list[dict]:
         repeats = [a for a in firing if a.key in known and known[a.key]["status"] == "firing"
                    and known[a.key]["incident"] in still_open]
         new_of[ci] = [a for a in firing if a not in repeats]
-        if firing:
+        if any(a.source != PREDICTION for a in firing):
             firing_now.add(ci)
         with store.connect() as conn:
             for a in repeats:
@@ -311,7 +328,7 @@ def ingest(alerts: list[Alert], fold: bool = True) -> list[dict]:
     # arrive after the root (next sync, next webhook call) still find it.
     cleared_keys = {a.key for _ci, a in resolved}
     firing_now |= {k["ci"] for k in known.values() if k["status"] == "firing" and k["incident"] in still_open
-                   and k["alert_key"] not in cleared_keys}
+                   and k["alert_key"] not in cleared_keys and k["source"] != PREDICTION}
     for root, hosts in probable_roots(firing_now, depends_on).items():
         symptoms = {host: new_of.pop(host) for host in hosts if new_of.get(host)}
         if symptoms:  # nothing new below the root: the root follows the ordinary rules
@@ -323,8 +340,14 @@ def ingest(alerts: list[Alert], fold: bool = True) -> list[dict]:
         # A check that fires again goes back to the incident that tracked it. Then the incident on this
         # server that tracks alerts already, and only then the oldest open ticket on it.
         tracked = [known[a.key]["incident"] for a in new if a.key in known and known[a.key]["incident"] in still_open]
+        real = any(a.source != PREDICTION for a in new)
         with store.connect() as conn:
-            existing = (tracked[0] if tracked else None) or alert_incident_on(ci, conn) or open_incident_on(ci, conn)
+            # A forecast is not an outage: a real alert never lands on the incident that a prediction opened.
+            forecasts = opened_by_prediction(conn) if real else set()
+            existing = ((tracked[0] if tracked else None) or alert_incident_on(ci, conn, forecasts)
+                        or open_incident_on(ci, conn, forecasts))
+            beside = sorted(forecasts & still_open & {r[0] for r in conn.execute(
+                "SELECT number FROM incidents WHERE ci = ?", (ci,))}) if not existing else []
         lines = "; ".join(f"[{a.source}] {a.name}: {a.summary} ({a.time})" for a in new)
         if existing:
             server.update_incident(existing, work_note=f"New alerts on {ci}: {lines}")
@@ -334,8 +357,10 @@ def ingest(alerts: list[Alert], fold: bool = True) -> list[dict]:
             worst = min(new, key=lambda a: a.severity)
             title = worst.summary + (f" (+{len(new) - 1} other alerts)" if len(new) > 2 else
                                      " (+1 other alert)" if len(new) == 2 else "")
+            if beside:
+                lines += f". Also open on {ci}, opened by a prediction and left as it is: {', '.join(beside)}"
             created = server.create_incident(title, ci=ci, priority=priority, caller="monitoring",
-                                             description=lines)
+                                             description=lines, different_problem=bool(beside))
             number, verb = created["created"], "created"
         _track([(ci, a) for a in new], number)
         actions.append({"action": verb, "ci": ci, "incident": number, "alerts": [a.name for a in new]})

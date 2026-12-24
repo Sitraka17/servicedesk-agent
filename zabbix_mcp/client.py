@@ -173,6 +173,60 @@ def open_problems(min_severity: int | None = None, host: str | None = None,
     return out
 
 
+NUMERIC_TYPES = {"0": "float", "3": "unsigned"}  # item value_type: the two that hold numbers
+HISTORY_LIMIT = 50000  # rows per call, the newest ones are kept
+
+
+def _item(i: dict) -> dict:
+    return {
+        "item_id": str(i.get("itemid", "")),
+        "name": i.get("name", ""),
+        "key": i.get("key_", ""),
+        "value_type": str(i.get("value_type", "")),
+        "units": i.get("units", ""),
+        "numeric": str(i.get("value_type", "")) in NUMERIC_TYPES,
+    }
+
+
+ITEM_FIELDS = ["itemid", "name", "key_", "value_type", "units"]
+
+
+def get_item(host: str, key: str) -> dict | None:
+    """One item of a host by its exact key. None when the host has no such item."""
+    known = get_host(host)
+    if known is None:
+        raise ZabbixError(f"Host {host!r} not found in Zabbix.")
+    found = call("item.get", {"hostids": [known["host_id"]], "filter": {"key_": [key.strip()]}, "output": ITEM_FIELDS})
+    return _item(found[0]) if found else None
+
+
+def numeric_items(host: str, limit: int = 50) -> list[dict]:
+    """The items of a host that hold numbers, by name. These are the ones a forecast can read."""
+    known = get_host(host)
+    if known is None:
+        raise ZabbixError(f"Host {host!r} not found in Zabbix.")
+    found = call("item.get", {"hostids": [known["host_id"]], "filter": {"value_type": sorted(NUMERIC_TYPES)},
+                              "output": ITEM_FIELDS, "sortfield": "name", "limit": limit})
+    return [_item(i) for i in found]
+
+
+def history(item: dict, time_from: int, time_till: int | None = None, limit: int = HISTORY_LIMIT) -> list[tuple[int, float]]:
+    """Read-only: the stored values of one numeric item as (clock, value), oldest first.
+
+    item comes from get_item. history.get reads one table per value type and its default is the
+    unsigned one, so the type of the item is always sent: without it a float item returns nothing.
+    When there are more rows than limit, the newest are kept.
+    """
+    if item["value_type"] not in NUMERIC_TYPES:
+        raise ZabbixError(f"Item {item['key']!r} does not hold numbers (value type {item['value_type']}).")
+    params = {"output": "extend", "history": int(item["value_type"]), "itemids": [item["item_id"]],
+              "time_from": int(time_from), "sortfield": "clock", "sortorder": "DESC", "limit": limit}
+    if time_till is not None:
+        params["time_till"] = int(time_till)
+    rows = call("history.get", params)
+    return sorted((int(r["clock"]), float(r["value"])) for r in rows)
+
+
 def acknowledge(event_id, message: str, action: int = ACK_WITH_MESSAGE) -> list[str]:
     """Acknowledge one problem (or a list of them) with a message. Returns the event ids Zabbix confirms.
 
