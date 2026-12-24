@@ -1,8 +1,9 @@
 [project]
 name = "servicedesk-agent"
 version = "0.1.0"
-description = "Folds a storm of Zabbix problems into one incident on the probable root cause with plain rules, next to a LangGraph service desk agent over MCP (fake ServiceNow, real Zabbix) and an evaluation harness."
+description = "Folds a storm of Zabbix problems into one incident on the probable root cause with plain rules, next to a LangGraph service desk agent over MCP (fake ServiceNow, real Zabbix), anomaly detection and threshold prediction on metric history by rules or an open-weights time-series model, and an evaluation harness."
 readme = "README.md"
+authors = [{ name = "Sitraka FORLER" }]
 requires-python = ">=3.11,<3.14"
 dependencies = [
     "langgraph>=1.2,<2",
@@ -16,6 +17,11 @@ dependencies = [
 gemini = ["langchain-google-genai>=4.4"]
 ollama = ["langchain-ollama>=1.1"]
 anthropic = ["langchain-anthropic>=1.7"]
+# Any server that speaks the OpenAI chat API: vLLM, llama.cpp, LM Studio, Ollama. See agent/llm.py.
+# Held at 1.7.3: the next releases need a newer langchain-core, which I have not run the tests on yet.
+openai = ["langchain-openai>=1.7.3,<1.7.4"]
+# The open-weights time-series model of predict/openweights.py. Heavy (torch), so never in the base install.
+forecast = ["chronos-forecasting>=3.0,<4"]
 
 [dependency-groups]
 dev = ["pytest>=8", "pytest-asyncio>=1.0"]
@@ -25,4 +31,4 @@ asyncio_mode = "auto"
 testpaths = ["tests"]
 
 [tool.setuptools.packages.find]
-include = ["servicenow_mcp*", "zabbix_mcp*", "agent*", "evals*"]
+include = ["servicenow_mcp*", "zabbix_mcp*", "agent*", "evals*", "predict*"]

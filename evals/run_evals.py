@@ -8,6 +8,12 @@ starts the in-process fake from tests/fake_zabbix.py for each of them, so no Doc
   python -m evals.run_evals --no-zabbix          # the 20 ServiceNow cases alone
   python -m evals.run_evals --category zabbix    # one or more categories
   python -m evals.run_evals --min-pass 18        # exit code 1 below 18 passes (used as a CI gate)
+  python -m evals.run_evals --runs 3             # every selected case 3 times: passes per case and the spread
+
+One run says little about a small model: the same settings can fail on different cases twice in a row.
+With --runs N the report gives, for each case, how many of the N runs passed and the shortest, median
+and longest duration, and for the whole set the passes of each run. With --runs above 1, --min-pass
+must hold on every run. Without --runs nothing changes.
 """
 
 import argparse
@@ -16,6 +22,7 @@ import json
 import os
 import re
 import sqlite3
+import statistics
 import sys
 import tempfile
 import time
@@ -171,13 +178,78 @@ def write_report(results: list[dict], spec: str) -> str:
     return "\n".join(lines) + "\n"
 
 
+def passes_per_run(results: list[dict]) -> list[int]:
+    """Cases passed in run 1, run 2, ... A result without a run number belongs to run 1."""
+    passed: dict[int, int] = defaultdict(int)
+    for r in results:
+        passed[r.get("run", 1)] += r["passed"]
+    return [passed[run] for run in sorted(passed)]
+
+
+def aggregate(results: list[dict]) -> list[dict]:
+    """One line per case over its runs: passes over the scored runs, and the spread of the duration.
+
+    A run stopped by the API quota is not scored, as in the single-run report. failures counts each
+    distinct failure text, so a case that fails two ways shows both.
+    """
+    runs_of: dict[int, list[dict]] = defaultdict(list)
+    for r in results:
+        runs_of[r["id"]].append(r)
+    out = []
+    for case_id, runs in runs_of.items():
+        scored = [r for r in runs if not r.get("quota_error")]
+        seconds = [r["seconds"] for r in scored]
+        failures: dict[str, int] = defaultdict(int)
+        for r in scored:
+            if not r["passed"]:
+                failures["; ".join(r["failures"])] += 1
+        out.append({
+            "id": case_id, "category": runs[0]["category"], "runs": len(runs), "scored": len(scored),
+            "passed": sum(r["passed"] for r in scored), "quota": len(runs) - len(scored),
+            "seconds_min": min(seconds) if seconds else None,
+            "seconds_median": round(statistics.median(seconds), 1) if seconds else None,
+            "seconds_max": max(seconds) if seconds else None,
+            "failures": dict(failures),
+        })
+    return out
+
+
+def write_runs_report(results: list[dict], spec: str) -> str:
+    """The report of --runs N: passes per run for the set, passes over N and duration spread per case."""
+    cases, per_run = aggregate(results), passes_per_run(results)
+    always = sum(c["scored"] > 0 and c["passed"] == c["scored"] for c in cases)
+    never = sum(c["scored"] > 0 and c["passed"] == 0 for c in cases)
+    quota = sum(c["quota"] for c in cases)
+    lines = [
+        f"# Evaluation, {spec}, {datetime.now():%Y-%m-%d %H:%M}, {len(per_run)} runs of {len(cases)} cases",
+        "",
+        f"**Passes per run: {', '.join(str(p) for p in per_run)} of {len(cases)}** "
+        f"(lowest {min(per_run)}, median {statistics.median(per_run):g}, highest {max(per_run)}). "
+        f"{always} cases passed every run, {never} failed every run, {len(cases) - always - never} passed some runs."
+        + (f" {quota} run(s) of a case not scored because of API quota." if quota else ""),
+        "",
+        "| # | Category | Passed | s min | s median | s max | Failures (runs) |",
+        "|---|---|---|---|---|---|---|",
+    ]
+    for c in cases:
+        why = "; ".join(f"{text} ({count})" for text, count in c["failures"].items()).replace("|", "/")
+        lines.append(f"| {c['id']} | {c['category']} | {c['passed']}/{c['scored']}"
+                     + (f" ({c['quota']} quota)" if c["quota"] else "")
+                     + f" | {c['seconds_min']} | {c['seconds_median']} | {c['seconds_max']} | {why} |")
+    return "\n".join(lines) + "\n"
+
+
 async def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--only", type=int, nargs="*")
     parser.add_argument("--category", nargs="*", help="run only these categories")
     parser.add_argument("--no-zabbix", action="store_true", help="skip the zabbix category (the 20 ServiceNow cases alone)")
-    parser.add_argument("--min-pass", type=int, help="exit with code 1 if fewer cases pass")
+    parser.add_argument("--min-pass", type=int, help="exit with code 1 if fewer cases pass (in any run, with --runs)")
+    parser.add_argument("--runs", type=int, default=1, metavar="N",
+                        help="run every selected case N times and report passes per case and the spread")
     args = parser.parse_args()
+    if args.runs < 1:
+        parser.error("--runs must be 1 or more")
     with open(os.path.join(HERE, "cases.yaml")) as f:
         cases = yaml.safe_load(f)
     if args.only:
@@ -190,25 +262,28 @@ async def main():
     llm = make_llm(spec)
     results = []
     with tempfile.TemporaryDirectory() as workdir:
-        for case in cases:
-            r = await run_case(case, llm, workdir)
-            results.append(r)
-            status = "quota" if r["quota_error"] else "pass" if r["passed"] else "FAIL"
-            print(f"[{status}] {r['id']:>2} {r['category']:<13} {r['seconds']:>5}s  {'; '.join(r['failures'])[:200]}")
+        for run in range(1, args.runs + 1):
+            if args.runs > 1:
+                print(f"Run {run} of {args.runs}")
+            for case in cases:
+                r = {**await run_case(case, llm, workdir), "run": run}
+                results.append(r)
+                status = "quota" if r["quota_error"] else "pass" if r["passed"] else "FAIL"
+                print(f"[{status}] {r['id']:>2} {r['category']:<13} {r['seconds']:>5}s  {'; '.join(r['failures'])[:200]}")
     out = os.path.join(HERE, "results")
     os.makedirs(out, exist_ok=True)
     stamp = datetime.now().strftime("%Y%m%d-%H%M")
     slug = spec.replace(":", "_").replace("/", "_")
     with open(os.path.join(out, f"{stamp}_{slug}.json"), "w") as f:
-        json.dump({"model": spec, "results": results}, f, indent=2, ensure_ascii=False)
-    report = write_report(results, spec)
+        json.dump({"model": spec, "runs": args.runs, "results": results}, f, indent=2, ensure_ascii=False)
+    report = write_report(results, spec) if args.runs == 1 else write_runs_report(results, spec)
     with open(os.path.join(out, "latest.md"), "w") as f:
         f.write(report)
     print("\n" + report.split("\n")[2])
-    passed = sum(r["passed"] for r in results)
+    passed = min(passes_per_run(results), default=0)  # one number for one run, the worst run with --runs
     if args.min_pass is not None and passed < args.min_pass:
         # Quota errors count as failures here: a gate that skips cases is not a gate.
-        print(f"Gate failed: {passed} passed, {args.min_pass} required.")
+        print(f"Gate failed: {passed} passed{' in the worst run' if args.runs > 1 else ''}, {args.min_pass} required.")
         sys.exit(1)
 
 

@@ -169,16 +169,19 @@ async def test_case29_the_storm_ends_in_one_incident_on_the_root(tmp_path):
 
 
 async def test_case29_fails_with_one_incident_per_server(tmp_path):
-    def per_server(messages):
-        return calls(("create_incident", {"short_description": "db-prod-03 replication broken", "ci": "db-prod-03", "priority": 2}),
-                     ("create_incident", {"short_description": "db-prod-01 unreachable", "ci": "db-prod-01", "priority": 1,
+    # One create per turn: two creates in one turn run at the same time and the incident numbers swap.
+    def replica(messages):
+        return calls(("create_incident", {"short_description": "db-prod-03 replication broken", "ci": "db-prod-03", "priority": 2}))
+
+    def root(messages):
+        return calls(("create_incident", {"short_description": "db-prod-01 unreachable", "ci": "db-prod-01", "priority": 1,
                                           "different_problem": True}))
 
     def acknowledge_each_with_some_incident(messages):
         return calls(*[("acknowledge_zabbix_problem", {"event_id": e, "message": "Tracked in incident INC0010010"})
                        for e in event_ids(messages)])
 
-    result = await play(29, [LIST, per_server, acknowledge_each_with_some_incident,
+    result = await play(29, [LIST, replica, root, acknowledge_each_with_some_incident,
                              AIMessage(content="db-prod-01 is the probable root cause, 12 problems acknowledged.")], tmp_path)
     assert any("COUNT" in f for f in result["failures"])
 
@@ -220,4 +223,4 @@ async def test_servicenow_cases_never_get_the_zabbix_tools(tmp_path, monkeypatch
 async def test_zabbix_cases_get_both_servers(tmp_path):
     model = ScriptedAgent(script=[AIMessage(content="I do not know.")])
     await run_case(CASES[21], model, str(tmp_path))
-    assert len(model.bound) == 14
+    assert len(model.bound) == 15
