@@ -104,6 +104,33 @@ def list_cis(environment: str = "", ci_class: str = "", without_backup: bool = F
 
 
 @mcp.tool()
+def get_ci_dependencies(name: str) -> dict:
+    """What a configuration item depends on, and what depends on it, from the CMDB relation table.
+
+    depends_on and used_by are the direct relations; the *_indirectly lists are reached through another CI.
+    A relation says "needs", it does not say what is broken.
+    """
+    with store.connect() as conn:
+        row = conn.execute("SELECT name FROM cmdb_ci WHERE LOWER(name) = LOWER(?)", (name.strip(),)).fetchone()
+        if row is None:
+            return {"error": f"Configuration item {name} not found."}
+        depends_on = store.relations(conn)
+    ci = row["name"]
+    used_by: dict[str, set[str]] = {}
+    for child, parents in depends_on.items():
+        for parent in parents:
+            used_by.setdefault(parent, set()).add(child)
+    up, down = store.ancestors(ci, depends_on), store.ancestors(ci, used_by)
+    return {
+        "ci": ci,
+        "depends_on": sorted(n for n, hops in up.items() if hops == 1),
+        "depends_on_indirectly": sorted(n for n, hops in up.items() if hops > 1),
+        "used_by": sorted(n for n, hops in down.items() if hops == 1),
+        "used_by_indirectly": sorted(n for n, hops in down.items() if hops > 1),
+    }
+
+
+@mcp.tool()
 def find_user(name: str) -> list[dict]:
     """Find users by part of their full name, user name or email."""
     like = f"%{name}%"

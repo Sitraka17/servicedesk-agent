@@ -26,6 +26,9 @@ CREATE TABLE alerts (
 );
 """
 
+# Which CI needs which: the child stops working properly when the parent is down.
+RELATIONS_TABLE = "CREATE TABLE IF NOT EXISTS cmdb_rel (child TEXT, parent TEXT, PRIMARY KEY (child, parent))"
+
 CIS = [
     ("fw-pa-01", "Firewall", "production", "Network-Ops", 1, "2026-10-22"),
     ("vpn-gw-02", "VPN gateway", "production", "Network-Ops", 1, "2026-10-22"),
@@ -38,11 +41,22 @@ CIS = [
     ("test-srv-07", "Test server", "test", "Dev-Team", 0, "2026-10-20"),
 ]
 
+RELATIONS = [
+    # child, parent: the child depends on the parent
+    ("db-prod-03", "db-prod-01"),       # replica of the production database
+    ("app-payroll-01", "db-prod-01"),   # payroll keeps its data there
+    ("web-portal-01", "db-prod-01"),    # the portal reads the same database
+    ("mail-ex-01", "db-prod-01"),       # the mail journal is a database on it
+    ("mail-relay-02", "mail-ex-01"),    # two levels: the relay needs the mail server, which needs the database
+    ("vpn-gw-02", "fw-pa-01"),          # the tunnels go out through the firewall
+    # test-srv-07 depends on nothing and nothing depends on it
+]
+
 USERS = [
-    ("alice.martin", "Alice Martin", "alice.martin@example.lu", "Finance"),
-    ("bob.weber", "Bob Weber", "bob.weber@example.lu", "HR"),
-    ("claire.dubois", "Claire Dubois", "claire.dubois@example.lu", "IT"),
-    ("david.muller", "David Muller", "david.muller@example.lu", "Sales"),
+    ("alice.martin", "Alice Martin", "alice.martin@example.com", "Finance"),
+    ("bob.weber", "Bob Weber", "bob.weber@example.com", "HR"),
+    ("claire.dubois", "Claire Dubois", "claire.dubois@example.com", "IT"),
+    ("david.muller", "David Muller", "david.muller@example.com", "Sales"),
 ]
 
 INCIDENTS = [
@@ -80,7 +94,9 @@ def reset(path: str | None = None) -> str:
         os.remove(path)
     conn = sqlite3.connect(path)
     conn.executescript(SCHEMA)
+    conn.execute(RELATIONS_TABLE)
     conn.executemany("INSERT INTO cmdb_ci VALUES (?,?,?,?,?,?)", CIS)
+    conn.executemany("INSERT INTO cmdb_rel VALUES (?,?)", RELATIONS)
     conn.executemany("INSERT INTO users VALUES (?,?,?,?)", USERS)
     conn.executemany(
         "INSERT INTO incidents (number, short_description, description, ci, priority, state,"
@@ -99,6 +115,7 @@ def connect():
         reset(path)
     conn = sqlite3.connect(path)
     conn.row_factory = sqlite3.Row
+    conn.execute(RELATIONS_TABLE)  # a database made before the relations existed gets an empty table
     try:
         yield conn
         conn.commit()
@@ -113,3 +130,27 @@ def now() -> str:
 def next_number(conn) -> str:
     last = conn.execute("SELECT MAX(number) FROM incidents").fetchone()[0]
     return f"INC{int(last[3:]) + 1:07d}"
+
+
+def relations(conn) -> dict[str, set[str]]:
+    """The dependency table as {child: {parents}}."""
+    depends_on: dict[str, set[str]] = {}
+    for child, parent in conn.execute("SELECT child, parent FROM cmdb_rel"):
+        depends_on.setdefault(child, set()).add(parent)
+    return depends_on
+
+
+def ancestors(ci: str, depends_on: dict[str, set[str]]) -> dict[str, int]:
+    """Everything a CI depends on, directly or through another CI, with the number of hops.
+
+    Each CI is visited once, so a cycle in the table ends instead of looping. A CI is never its own ancestor.
+    """
+    hops: dict[str, int] = {}
+    queue = [(parent, 1) for parent in sorted(depends_on.get(ci, ()))]
+    while queue:
+        name, distance = queue.pop(0)
+        if name == ci or name in hops:
+            continue
+        hops[name] = distance
+        queue += [(parent, distance + 1) for parent in sorted(depends_on.get(name, ()))]
+    return hops

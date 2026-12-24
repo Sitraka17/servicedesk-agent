@@ -75,7 +75,7 @@ def test_zabbix_events():
 
 def test_host_names_are_normalised():
     with store.connect() as conn:
-        assert alerts.ci_for_host("DB-PROD-03.example.lu", conn) == ("db-prod-03", "production")
+        assert alerts.ci_for_host("DB-PROD-03.example.com", conn) == ("db-prod-03", "production")
         assert alerts.ci_for_host("db-prod-03:9100", conn) == ("db-prod-03", "production")
         assert alerts.ci_for_host("nope", conn) is None
 
