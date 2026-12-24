@@ -88,7 +88,7 @@ What is verified and what is not:
 - Verified offline: 30 tests on the rule and its edge cases (`tests/test_fold.py`) and 9 on the storm through a fake Zabbix (`tests/test_zabbix_storm.py`).
 - Measured with a model on 24 December 2026: cases 21 to 29, three runs with a local `qwen3.5:4b`. 8 of 9 passed in each run, the storm (case 29) in all three, and case 25 in none. The numbers and my reading of them are in Results. The storm passes with one call to the sync tool, so that pass says the model picked the tool and reported its numbers, and the folding itself is still the rule.
 - Not measured: the same cases without the sync tool, so I cannot say what the tool changes for cases 21 to 28. What I saw is that the model reached for it in cases 28 and 29 only.
-- Verified on GitHub Actions: the offline tier when it had 239 tests, before the detection and prediction part. The 377 tests of this version have run on my laptop only (macOS, Python 3.13). Not verified there: the evaluation tier in its present form, which needs a model key and has not run since the Zabbix cases were added.
+- Verified on GitHub Actions: the offline tier, 377 tests (Linux, Python 3.12), and on my laptop (macOS, Python 3.13). Not verified there: the evaluation tier in its present form, which needs a model key and has not run since the Zabbix cases were added.
 
 ## Open models, two different jobs
 
