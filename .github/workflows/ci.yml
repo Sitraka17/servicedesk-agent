@@ -1,8 +1,10 @@
 name: CI
 
-# Two tiers. Every push and pull request runs the offline tests: no model, no key, a few seconds.
-# The full 20-case evaluation needs a model, so it runs on demand or on a version tag,
-# and it fails the run when fewer cases pass than the threshold.
+# Two tiers. Every push and pull request runs the offline tests: no model, no key, no Docker.
+# The evaluation needs a model, so it runs on demand or on a version tag. The gate is on the
+# 20 ServiceNow cases: the run fails when fewer of them pass than the threshold.
+# The 9 Zabbix cases, the storm of 12 problems included (case 29), run against an in-process fake
+# Zabbix, on demand only and without a gate until they have a first measured score.
 
 on:
   push:
@@ -12,8 +14,12 @@ on:
   workflow_dispatch:
     inputs:
       min_pass:
-        description: "Cases that must pass out of 20"
+        description: "ServiceNow cases that must pass out of 20"
         default: "18"
+      zabbix:
+        description: "Also run the 9 Zabbix cases, storm included (fake Zabbix, no gate)"
+        type: boolean
+        default: false
 
 jobs:
   tests:
@@ -50,12 +56,33 @@ jobs:
           python-version: "3.12"
       - run: uv sync --locked --extra gemini
         if: steps.key.outputs.skip != 'true'
-      - name: Run the 20 cases
+      # latest.md is committed with a local score. Without this, a run that stops early would publish it.
+      - run: rm -f evals/results/latest.md
         if: steps.key.outputs.skip != 'true'
-        run: uv run python -m evals.run_evals --min-pass "${{ inputs.min_pass || '18' }}"
+      - name: Run the 20 ServiceNow cases
+        if: steps.key.outputs.skip != 'true'
+        run: uv run python -m evals.run_evals --no-zabbix --min-pass "${{ inputs.min_pass || '18' }}"
       - name: Publish the report
         if: always() && steps.key.outputs.skip != 'true'
-        run: cat evals/results/latest.md >> "$GITHUB_STEP_SUMMARY"
+        run: |
+          if [ -f evals/results/latest.md ]; then
+            mv evals/results/latest.md evals/results/servicenow.md
+            cat evals/results/servicenow.md >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "The ServiceNow run wrote no report." >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Run the 9 Zabbix cases (21 to 29, storm included), no gate
+        if: always() && steps.key.outputs.skip != 'true' && inputs.zabbix
+        run: |
+          status=0
+          uv run python -m evals.run_evals --category zabbix || status=$?
+          if [ -f evals/results/latest.md ]; then
+            mv evals/results/latest.md evals/results/zabbix.md
+            cat evals/results/zabbix.md >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "The Zabbix run wrote no report." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit $status
       - uses: actions/upload-artifact@v4
         if: always() && steps.key.outputs.skip != 'true'
         with:
