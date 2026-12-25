@@ -3,11 +3,11 @@
   uv run python -m zabbix_mcp.pipeline --serve &            # the metrics endpoint, on 127.0.0.1:9108
   eval "$(uv run python -m deploy.zabbix.seed)"             # ZABBIX_URL and ZABBIX_TOKEN of the demo Zabbix
   uv run python -m deploy.zabbix.template_check             # import, host, wait for values, print
-  uv run python -m deploy.zabbix.template_check --no-import --macro '{$PIPELINE.UNACKED.MAX}=0'
+  uv run python -m deploy.zabbix.template_check --no-import --macro '{$SERVICEDESK.UNACKED.MAX}=0'
   uv run python -m deploy.zabbix.template_check --export out.yaml    # the template as Zabbix writes it
 
 It calls configuration.import with the template file, creates the host HOST in the group of the demo
-when it is missing, links the template, sets {$PIPELINE.URL} and {$PIPELINE.INTERVAL} on the host (and
+when it is missing, links the template, sets {$SERVICEDESK.URL} and {$SERVICEDESK.INTERVAL} on the host (and
 any --macro), waits until the items hold a value that is newer than the start (and newer than the
 reload of the configuration cache when something changed), then prints every item with its last value
 and every trigger with its state. The items that discard unchanged values (a heartbeat step in the
@@ -29,9 +29,9 @@ from zabbix_mcp import client
 from .seed import GROUP
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-TEMPLATE_NAME = "Alert to incident pipeline by HTTP"
-TEMPLATE_FILE = os.path.join(HERE, "template", "template_alert_to_incident_pipeline_by_http", "7.0",
-                             "template_alert_to_incident_pipeline_by_http.yaml")
+TEMPLATE_NAME = "Servicedesk agent by HTTP"
+TEMPLATE_FILE = os.path.join(HERE, "template", "template_servicedesk_agent_by_http", "7.0",
+                             "template_servicedesk_agent_by_http.yaml")
 HOST = "servicedesk-pipeline"
 ENDPOINT = "http://host.docker.internal:9108/metrics.json"
 INTERVAL = "10s"   # on the test host only, the template polls every minute
@@ -198,7 +198,7 @@ def main():
     parser.add_argument("--export", metavar="FILE", help="also write the template as Zabbix exports it")
     args = parser.parse_args()
     try:
-        macros = {"{$PIPELINE.URL}": args.url, "{$PIPELINE.INTERVAL}": INTERVAL, **parse_macros(args.macro)}
+        macros = {"{$SERVICEDESK.URL}": args.url, "{$SERVICEDESK.INTERVAL}": INTERVAL, **parse_macros(args.macro)}
     except ValueError as exc:
         parser.error(str(exc))
     try:

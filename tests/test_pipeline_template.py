@@ -14,7 +14,7 @@ from deploy.zabbix import template_check
 from servicenow_mcp import store
 from zabbix_mcp import pipeline, sync
 
-NAME = "Alert to incident pipeline by HTTP"
+NAME = "Servicedesk agent by HTTP"
 FOLDER = os.path.dirname(os.path.dirname(template_check.TEMPLATE_FILE))
 PROTOTYPE_PATH = re.compile(r"^\$\.roots\[\?\(@\.ci=='\{#CI\}'\)\]\.(\w+)\.first\(\)$")
 MACRO = re.compile(r"\{\$[A-Z0-9_.]+\}")
@@ -109,12 +109,12 @@ def test_no_licence_words_that_the_community_check_refuses():
 
 def test_one_http_agent_item_and_everything_else_depends_on_it(template):
     masters = [i for i in template["items"] if i["type"] == "HTTP_AGENT"]
-    assert [m["key"] for m in masters] == ["pipeline.metrics.get"]
-    assert masters[0]["url"] == "{$PIPELINE.URL}" and masters[0]["delay"] == "{$PIPELINE.INTERVAL}"
+    assert [m["key"] for m in masters] == ["servicedesk.metrics.get"]
+    assert masters[0]["url"] == "{$SERVICEDESK.URL}" and masters[0]["delay"] == "{$SERVICEDESK.INTERVAL}"
     assert masters[0]["history"] == "0"
     others = [i for i in template["items"] if i["type"] != "HTTP_AGENT"]
     assert len(others) == 25
-    assert all(i["type"] == "DEPENDENT" and i["master_item"] == {"key": "pipeline.metrics.get"} for i in others)
+    assert all(i["type"] == "DEPENDENT" and i["master_item"] == {"key": "servicedesk.metrics.get"} for i in others)
 
 
 def test_every_item_reads_a_value_that_the_document_has(template):
@@ -138,7 +138,7 @@ def test_every_item_reads_a_value_that_the_document_has(template):
 
 def test_the_discovery_rule_and_its_prototypes_read_the_roots(template):
     (rule,) = template["discovery_rules"]
-    assert rule["type"] == "DEPENDENT" and rule["master_item"] == {"key": "pipeline.metrics.get"}
+    assert rule["type"] == "DEPENDENT" and rule["master_item"] == {"key": "servicedesk.metrics.get"}
     assert rule["preprocessing"][0] == {"type": "JSONPATH", "parameters": ["$.roots"]}
     assert rule["lld_macro_paths"] == [{"lld_macro": "{#CI}", "path": "$.ci"}]
     root = pipeline.collect()["roots"][0]
@@ -152,7 +152,7 @@ def test_the_discovery_rule_and_its_prototypes_read_the_roots(template):
 
 
 def test_the_error_message_is_a_text_item_because_a_character_item_stops_at_255(template):
-    (item,) = [i for i in template["items"] if i["key"] == "pipeline.sync.error_message"]
+    (item,) = [i for i in template["items"] if i["key"] == "servicedesk.sync.error_message"]
     assert item["value_type"] == "TEXT" and item["trends"] == "0"
     assert pipeline.ERROR_MAX_CHARS > 255  # what the endpoint may send, and a Zabbix character item would cut
 
@@ -170,10 +170,10 @@ def test_only_items_without_a_trigger_discard_unchanged_values(export, template)
     throttled = {i["key"] for i in everything
                  if any(s["type"] == "DISCARD_UNCHANGED_HEARTBEAT" for s in i.get("preprocessing", []))}
     assert throttled == {
-        "pipeline.incidents.p1", "pipeline.incidents.p2", "pipeline.incidents.p3", "pipeline.incidents.p4",
-        "pipeline.sync.problems_seen", "pipeline.sync.problems_in", "pipeline.sync.incidents_created",
-        "pipeline.sync.incidents_updated", "pipeline.sync.problems_folded", "pipeline.sync.problems_acknowledged",
-        "pipeline.sync.acknowledgements_failed", "pipeline.sync.checks_cleared", "pipeline.root.dependents[{#CI}]"}
+        "servicedesk.incidents.p1", "servicedesk.incidents.p2", "servicedesk.incidents.p3", "servicedesk.incidents.p4",
+        "servicedesk.sync.problems_seen", "servicedesk.sync.problems_in", "servicedesk.sync.incidents_created",
+        "servicedesk.sync.incidents_updated", "servicedesk.sync.problems_folded", "servicedesk.sync.problems_acknowledged",
+        "servicedesk.sync.acknowledgements_failed", "servicedesk.sync.checks_cleared", "servicedesk.root.dependents[{#CI}]"}
     for i in everything:
         if i["key"] in throttled:
             assert i["preprocessing"][-1] == {"type": "DISCARD_UNCHANGED_HEARTBEAT", "parameters": ["1h"]}
@@ -182,7 +182,7 @@ def test_only_items_without_a_trigger_discard_unchanged_values(export, template)
     in_a_trigger = {key for t in all_triggers(export, template)
                     for text in (t["expression"], t.get("recovery_expression", ""))
                     for _, key in re.findall(r"\(/([^/]+)/([^,)]+(?:\[[^\]]*\])?)", text)}
-    assert "pipeline.sync.last_run_age" in in_a_trigger and len(in_a_trigger) == 10
+    assert "servicedesk.sync.last_run_age" in in_a_trigger and len(in_a_trigger) == 10
     assert not throttled & in_a_trigger
 
 
@@ -196,7 +196,7 @@ def test_every_macro_that_is_used_is_defined_with_a_description_and_the_other_wa
         if isinstance(node, str):
             used |= set(MACRO.findall(node))
     assert used == defined
-    assert {"{$PIPELINE.URL}", "{$PIPELINE.SYNC.MAX_AGE}", "{$PIPELINE.FOLD.MIN}", "{$PIPELINE.UNACKED.MAX}"} <= defined
+    assert {"{$SERVICEDESK.URL}", "{$SERVICEDESK.SYNC.MAX_AGE}", "{$SERVICEDESK.FOLD.MIN}", "{$SERVICEDESK.UNACKED.MAX}"} <= defined
 
 
 def test_trigger_expressions_only_name_items_of_this_template(export, template):
@@ -223,17 +223,17 @@ def test_the_storm_trigger_leaves_out_the_ratio_of_nothing_tracked(export, templ
     # 0 is what the endpoint sends when nothing is tracked, and 0 is under any limit.
     assert pipeline.collect()["pipeline"]["fold_ratio"] == 0
     t = trigger(export, template, "Pipeline: Storm is not being folded")
-    key = f"last(/{NAME}/pipeline.fold.ratio)"
-    assert t["expression"] == (f"last(/{NAME}/pipeline.problems.tracked)>={{$PIPELINE.STORM.MIN}}"
-                               f" and {key}<{{$PIPELINE.FOLD.MIN}} and {key}>0")
+    key = f"last(/{NAME}/servicedesk.fold.ratio)"
+    assert t["expression"] == (f"last(/{NAME}/servicedesk.problems.tracked)>={{$SERVICEDESK.STORM.MIN}}"
+                               f" and {key}<{{$SERVICEDESK.FOLD.MIN}} and {key}>0")
 
 
 def test_the_two_count_triggers_close_under_the_limit_not_at_it(export, template):
     for name, key, macro in (
-            ("Pipeline: More than {$PIPELINE.UNACKED.MAX} problems left unacknowledged",
-             "pipeline.sync.problems_unacknowledged", "{$PIPELINE.UNACKED.MAX}"),
-            ("Root [{#CI}]: More than {$PIPELINE.ROOT.INCIDENTS.MAX} open incidents",
-             "pipeline.root.incidents[{#CI}]", "{$PIPELINE.ROOT.INCIDENTS.MAX}")):
+            ("Pipeline: More than {$SERVICEDESK.UNACKED.MAX} problems left unacknowledged",
+             "servicedesk.sync.problems_unacknowledged", "{$SERVICEDESK.UNACKED.MAX}"),
+            ("Root [{#CI}]: More than {$SERVICEDESK.ROOT.INCIDENTS.MAX} open incidents",
+             "servicedesk.root.incidents[{#CI}]", "{$SERVICEDESK.ROOT.INCIDENTS.MAX}")):
         t = trigger(export, template, name)
         value = f"last(/{NAME}/{key})"
         assert t["expression"] == f"{value}>{macro}"
@@ -247,13 +247,13 @@ def test_a_silent_endpoint_is_as_serious_as_a_sync_that_fails(export, template):
     silent = trigger(export, template, "Pipeline: Metrics endpoint is not answering")
     assert silent["priority"] == "HIGH" == trigger(export, template, "Pipeline: Sync is failing")["priority"]
     assert "the state of the sync is unknown" in silent["description"]
-    assert silent["expression"] == f"nodata(/{NAME}/pipeline.sync.last_run_age,{{$PIPELINE.NODATA}})=1"
+    assert silent["expression"] == f"nodata(/{NAME}/servicedesk.sync.last_run_age,{{$SERVICEDESK.NODATA}})=1"
 
 
 def test_the_limit_for_hosts_missing_from_the_cmdb_is_a_macro(export, template):
     t = trigger(export, template, "Pipeline: Problems on hosts missing from the CMDB")
-    assert t["expression"] == f"last(/{NAME}/pipeline.sync.problems_unmatched)>{{$PIPELINE.UNMATCHED.MAX}}"
-    assert {m["macro"]: m["value"] for m in template["macros"]}["{$PIPELINE.UNMATCHED.MAX}"] == "0"
+    assert t["expression"] == f"last(/{NAME}/servicedesk.sync.problems_unmatched)>{{$SERVICEDESK.UNMATCHED.MAX}}"
+    assert {m["macro"]: m["value"] for m in template["macros"]}["{$SERVICEDESK.UNMATCHED.MAX}"] == "0"
     assert [m["macro"] for m in template["macros"]] == sorted(m["macro"] for m in template["macros"])
     assert len(template["macros"]) == 11
 
@@ -272,8 +272,8 @@ def test_dependencies_point_to_a_trigger_that_exists_with_the_same_expression(ex
 def test_the_default_thresholds_tell_the_folded_storm_from_the_unfolded_one(template):
     # Measured on the demo storm: 12 problems on 1 incident when folded, on 5 incidents with --no-fold (2.4).
     value = {m["macro"]: m["value"] for m in template["macros"]}
-    assert 12 >= int(value["{$PIPELINE.STORM.MIN}"])
-    assert 2.4 < float(value["{$PIPELINE.FOLD.MIN}"]) < 12
+    assert 12 >= int(value["{$SERVICEDESK.STORM.MIN}"])
+    assert 2.4 < float(value["{$SERVICEDESK.FOLD.MIN}"]) < 12
 
 
 def test_the_dashboard_only_shows_items_and_graphs_that_exist(export, template):
@@ -318,9 +318,9 @@ def test_the_readme_lists_every_macro_item_and_trigger(export, template):
 # the check script, as far as it goes without a Zabbix
 
 def test_macros_from_the_command_line():
-    assert template_check.parse_macros(["{$PIPELINE.UNACKED.MAX}=0", "{$PIPELINE.URL}=http://h:1/m.json?a=b"]) == {
-        "{$PIPELINE.UNACKED.MAX}": "0", "{$PIPELINE.URL}": "http://h:1/m.json?a=b"}
-    for bad in ("PIPELINE.URL=x", "{$PIPELINE.URL}", "=3"):
+    assert template_check.parse_macros(["{$SERVICEDESK.UNACKED.MAX}=0", "{$SERVICEDESK.URL}=http://h:1/m.json?a=b"]) == {
+        "{$SERVICEDESK.UNACKED.MAX}": "0", "{$SERVICEDESK.URL}": "http://h:1/m.json?a=b"}
+    for bad in ("PIPELINE.URL=x", "{$SERVICEDESK.URL}", "=3"):
         with pytest.raises(ValueError):
             template_check.parse_macros([bad])
 
