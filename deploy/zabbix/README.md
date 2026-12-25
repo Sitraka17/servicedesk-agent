@@ -106,17 +106,18 @@ Not verified: Zabbix 7.0 for this part (the storm above ran on both, this did no
 
 ## A template that watches the pipeline
 
-`template/` holds a Zabbix template, "Servicedesk agent by HTTP", that reads the health of the sync from `zabbix_mcp/pipeline.py`. Its own [README](template/template_servicedesk_agent_by_http/7.0/README.md) lists the macros, items and triggers. `template_check.py` imports it, creates the host `servicedesk-pipeline`, and prints every item value and trigger state. Start from the Zabbix of the first block (`up -d` and the `eval` of the seed), then:
+`template/` holds a Zabbix template, "Servicedesk agent by HTTP", that reads the health of the sync from `zabbix_mcp/pipeline.py`. Its own [README](template/template_servicedesk_agent_by_http/7.0/README.md) lists the macros, items and triggers, and [template/SUBMISSION.md](template/SUBMISSION.md) holds the steps to propose it to the Zabbix community templates repository, which I have not done. `template_check.py` imports it, creates the host `servicedesk-pipeline`, and prints every item value and trigger state. Start from the Zabbix of the first block (`up -d` and the `eval` of the seed), then:
 
 ```bash
 uv run python -m zabbix_mcp.pipeline --serve 127.0.0.1:9108 &
 rm -f snow.db
+uv run python -c 'from servicenow_mcp import store; store.reset()'   # the seed data: the endpoint reads a database, it never creates one
 uv run python -m deploy.zabbix.template_check               # import, host, wait for values, print
 uv run python -m deploy.zabbix.fire --storm
 uv run python -m zabbix_mcp.sync --no-fold                  # 12 problems on 5 incidents
 uv run python -m deploy.zabbix.template_check --no-import   # fold ratio 2.4, "Storm is not being folded"
 rm -f snow.db
-uv run python -m zabbix_mcp.sync                            # 12 problems on 1 incident
+uv run python -m zabbix_mcp.sync                            # 12 problems on 1 incident (the sync creates the database)
 uv run python -m deploy.zabbix.template_check --no-import   # fold ratio 12, "Storm folded on this server"
 ZABBIX_TOKEN=wrong uv run python -m zabbix_mcp.sync         # twice: "Sync is failing"
 uv run python -m deploy.zabbix.template_check --no-import --macro '{$SERVICEDESK.SYNC.MAX_AGE}=30s'
@@ -126,18 +127,23 @@ uv run python -m zabbix_mcp.sync                            # one more run clear
 uv run python -m deploy.zabbix.template_check --no-import --macro '{$SERVICEDESK.SYNC.MAX_AGE}=30s'
 ```
 
-The full console output on Zabbix 8.0.1 is in [demo-output-template.txt](demo-output-template.txt), the same session on 7.0.33 in [demo-output-template-7.0.txt](demo-output-template-7.0.txt). Both start from a new database (`down -v`, then `up -d`), so the import is a first import on both. They took 371 and 345 seconds, most of it waiting for the next poll.
+The full console output on Zabbix 8.0.1 is in [demo-output-template.txt](demo-output-template.txt), the same session on 7.0.33 in [demo-output-template-7.0.txt](demo-output-template-7.0.txt). Both start from a new database (`down -v`, then `up -d`), so the import is a first import on both. They took 456 and 446 seconds, most of it waiting for the next poll. They replace the two captures of the first version of the template, made earlier the same day: the template has since been renamed and changed, and every line in them comes from the file as it is now.
 
-What I measured, the same on both versions:
+What I measured, the same on both versions unless said:
 
-- The import goes through `configuration.import` with the file as it is in this folder. An export of the template from 7.0.33 is that file again, apart from trailing spaces on two empty lines of the description, which I removed.
+- The import goes through `configuration.import` with the file as it is in this folder. An export of the template from 7.0.33 is that file again, apart from two empty lines of the description that Zabbix writes with eight spaces. From 8.0.1 the export is an 8.0 file (`version: '8.0'`, no `delay` on dependent items), so there the comparison says nothing.
 - 30 items on the host: the HTTP agent item, 25 dependent items, and 4 discovered for db-prod-01. In the seed data it is the only server that at least two others depend on (five do, one of them through mail-ex-01).
-- An empty error message is stored as an empty string, the item stays supported.
+- Without a database file the endpoint answers `{"error": "cannot read the incident database: no incident database at ..."}` with HTTP 500, and creates nothing. That one is a `curl` on the Mac, Zabbix was not polling yet.
+- An empty error message is stored as an empty string, the item stays supported. The message of a wrong token (86 characters) is stored whole in the text item.
 - A macro with a time suffix works as the right side of a comparison: `last(...)>{$SERVICEDESK.SYNC.MAX_AGE}` with `15m`, and `7d` for the age of the oldest incident.
 - The ten triggers, each seen in the problem state. "Oldest open incident is older than 7d" fires from the start, because the seed data has incidents opened in October.
-- The quiet state is not ten triggers at rest. With nothing wrong and one sync done, 8.0.1 showed 1 trigger in the problem state (the October incidents) and 7.0.33 showed 2: its sync had met "Utilization of history poller processes over 75%" on the built-in host "Zabbix server", which Zabbix opened for one minute after the start, and counted it as a problem on a host missing from the CMDB. Some four and a half minutes after the start the same host gets "Zabbix agent is not available", and from then on that trigger stays in the problem state on both versions.
-- The dependency: after two failed runs "Sync is failing" fired, and with the limit lowered to 30 seconds "No successful sync for more than 30s" stayed quiet. Once a run had worked again and the last success was 55 seconds old, it fired alone. One more run, and it was back to normal at the next check (last success about 4 seconds old).
-- The endpoint stopped: after 30 seconds without data (lowered from 5 minutes) "Metrics endpoint is not answering" fired, and the items said "Failed to connect to host.docker.internal:9108". Started again, it cleared.
+- The quiet state is not ten triggers at rest. With nothing wrong and one sync done, 7.0.33 showed 1 trigger in the problem state (the October incidents) and 8.0.1 showed 2: by then its built-in host "Zabbix server" had raised "Linux: Zabbix agent is not available (for 3m)", which the sync counts as a problem on a host missing from the CMDB. On 7.0.33 the same count appears later in the session. With `{$SERVICEDESK.UNMATCHED.MAX}` raised to 1 on the host, that trigger closed.
+- The storm: fold ratio 2.4 and "Storm is not being folded" with `--no-fold`, ratio 12 and "Storm folded on this server" when folded. "Storm is not being folded" stayed quiet in the folded case and with nothing tracked (ratio 0).
+- A limit closes under the line, not at it. The folded storm leaves 2 open incidents on db-prod-01. With `{$SERVICEDESK.ROOT.INCIDENTS.MAX}` at 1 the trigger fired, at 2 it stayed in the problem state (2 is not under 2), at 3 it closed. I moved the limit, not the count.
+- The items with "Discard unchanged with heartbeat" keep their value between two changes: `template_check.py` prints them with "(unchanged, not stored again)" and no longer counts them as missing. They took the new value when it changed.
+- The dependency: after two failed runs "Sync is failing" fired, and with the limit lowered to 30 seconds "No successful sync for more than 30s" stayed quiet. Once a run had worked again and the last success was about 56 seconds old, it fired alone.
+- A sync through the MCP tool is recorded: I called `sync_zabbix_problems` in place of the command line for the run that clears "No successful sync", and the next check read a last success 4.2 seconds old (8.0.1) and 5.5 seconds old (7.0.33).
+- The endpoint stopped: after 30 seconds without data (lowered from 5 minutes) "Metrics endpoint is not answering" fired, now with severity High, and the items said "Failed to connect to host.docker.internal:9108". Started again, it cleared.
 
 Things I had to get right:
 
@@ -145,9 +151,9 @@ Things I had to get right:
 - The feedback loop. The problems of the template are Zabbix problems on a host that is not in the CMDB. The sync counted them as "on hosts missing from the CMDB", which fired the trigger of that name, whose problem was counted on the next run: 3, then 4, then 5 unmatched problems, and a trigger that could never close. The sync now leaves alone the problems that carry the template tag `target: servicedesk-agent` and prints how many ("3 problems about this pipeline itself ... left alone").
 - The configuration cache. A macro changed through the API is used by the server after its next cache reload, up to 10 seconds later. My first check read the triggers too early and showed "More than 0 problems left unacknowledged" as fine with a value of 1. The script now waits for values that are 15 seconds newer than the change.
 
-- The start of the server on 8.0.1. In one of the two starts on a new database that I made for these captures, the Zabbix 8.0.1 server logged `cannot initialize supervisor client: Cannot connect to service "supervisor"` six seconds after its start and stopped itself a minute later with exit code 0, while the frontend and the API went on answering. The seed passed, the template imported, and no item ever got a value: `template_check.py` said "25 items without a fresh value" and ended with exit code 1. `docker compose ps -a` shows it (`zabbix-server` is "Exited"). I removed the volume and started again, and that start held. The compose file has no restart policy and I have not added one, since I could not provoke the stop on purpose to test it. I did not see this on 7.0.33 (one start).
+- The start of the server on 8.0.1. In one of the three starts on a new database that I made for the captures of this template, the first one, the Zabbix 8.0.1 server logged `cannot initialize supervisor client: Cannot connect to service "supervisor"` six seconds after its start and stopped itself a minute later with exit code 0, while the frontend and the API went on answering. The seed passed, the template imported, and no item ever got a value: `template_check.py` said "25 items without a fresh value" and ended with exit code 1. `docker compose ps -a` shows it (`zabbix-server` is "Exited"). I removed the volume and started again, and that start held. The compose file has no restart policy and I have not added one, since I could not provoke the stop on purpose to test it. I did not see this on 7.0.33 (two starts), and the third start on 8.0.1, the one of the present capture, held.
 
-Not verified: Zabbix 7.4, a Zabbix proxy, the dashboard in a browser (imported, and the API lists its eight widgets with their items and graphs, but I have not looked at the page), more than one root cause candidate, and anything longer than six minutes. The template has not been submitted to the community repository.
+Not verified: Zabbix 7.4, a Zabbix proxy, the dashboard in a browser (imported, and the API lists its eight widgets with their items and graphs, but I have not looked at the page), more than one root cause candidate, a count that crosses a limit back and forth, and anything longer than eight minutes: nothing is known about the hourly heartbeat or about 7 days of history. The template has not been submitted to the community repository.
 
 - `metrics.py` and `native.py` use `ZABBIX_URL` and `ZABBIX_TOKEN` from the seed. The token belongs to the default administrator of the image, which is why it may create items. `native.py` creates two calculated items that Zabbix computes every 15 seconds.
 

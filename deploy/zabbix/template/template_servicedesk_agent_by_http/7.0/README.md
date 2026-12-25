@@ -142,31 +142,44 @@ The host dashboard "Pipeline: Overview" has six item widgets (last successful sy
 
 ## The document
 
-Shortened, as it was during the demo storm on Zabbix 8.0.1. Zabbix listed 16 problems: the 12 of the storm, 1 on a host that is missing from the CMDB, and 3 of this template, which the sync leaves alone.
+Shortened, as the endpoint gave it 21 seconds after a sync that met the demo storm on Zabbix 8.0.1. Zabbix listed 15 problems: the 12 of the storm, 1 on the built-in host "Zabbix server", which is missing from the CMDB, and 2 of this template, which the sync leaves alone.
 
 ```json
 {
   "schema": 1,
-  "sync": {"last_run_age_seconds": 24.4, "last_success_age_seconds": 24.4, "last_duration_seconds": 0.109,
+  "sync": {"last_run_age_seconds": 21.3, "last_success_age_seconds": 21.3, "last_duration_seconds": 0.099,
            "last_error": 0, "last_error_message": "", "consecutive_failures": 0,
-           "problems_seen": 16, "problems_in": 13, "incidents_created": 1, "problems_folded": 10,
+           "problems_seen": 15, "problems_in": 13, "incidents_created": 1, "problems_folded": 10,
            "problems_acknowledged": 12, "problems_unacknowledged": 1, "problems_unmatched": 1},
   "pipeline": {"problems_tracked": 12, "incidents_tracking": 1, "fold_ratio": 12.0},
-  "incidents": {"open": 8, "p1": 2, "p2": 1, "p3": 3, "p4": 2, "oldest_open_age_seconds": 6631554.3},
+  "incidents": {"open": 8, "p1": 2, "p2": 1, "p3": 3, "p4": 2, "oldest_open_age_seconds": 6638389.2},
   "roots": [{"ci": "db-prod-01", "dependents": 5, "open_incidents": 2, "problems_own": 2, "problems_folded": 10}]
 }
 ```
 
 No value is ever null, so a dependent item never becomes unsupported because of a missing number: an age that does not exist yet is -1, the fold ratio is 0 when nothing is tracked.
 
+When the document cannot be built, the endpoint answers a 500 with the reason, for example `{"error": "cannot read the incident database: no incident database at /path/snow.db"}`. The master item is then not supported and "Metrics endpoint is not answering" fires after `{$SERVICEDESK.NODATA}`.
+
 ## Tested versions
 
-Tested on 25 December 2026 with the official container images, a PostgreSQL 16 database and servicedesk-agent on the same machine:
+Tested on 25 December 2026 with the official container images, a PostgreSQL 16 database and servicedesk-agent on the same machine. Each session started from a new Zabbix database, so the import is a first import.
 
-- Zabbix 7.0.33: the file imports through `configuration.import` on an empty installation. An export of the imported template is identical to the file, apart from trailing spaces on two empty lines of the description.
-- Zabbix 8.0.1: the same file imports.
+- Zabbix 7.0.33: the file imports through `configuration.import`. An export of the imported template is identical to the file, apart from the two empty lines of the description, which Zabbix writes with eight spaces.
+- Zabbix 8.0.1: the same file imports. Read back from that server it is an 8.0 export (`version: '8.0'`, no `delay` on dependent items), so it was not compared line by line.
 
-On both versions the 30 items of the test host held a value (26 from the template, 4 discovered for the one root cause candidate of the demo data), the discovery rule was supported, and each of the 10 triggers was seen in the problem state by provoking its cause: a database nobody synced yet, a storm with and without folding, a sync with a wrong API token, a sync nobody starts, an endpoint that is stopped. Nine of them were also seen in the normal state. The one on the oldest open incident was in the problem state from start to end, because the demo data holds incidents opened in October. The dependency was seen at work: with "Sync is failing" in the problem state and the last good run older than the limit, "No successful sync for more than 30s" stayed quiet. For these tests the thresholds were lowered on the host (30 seconds in place of 15 minutes, for example) and the endpoint was polled every 10 seconds.
+Seen on both versions, with this file as it is now:
+
+- The 30 items of the test host held a value (26 from the template, 4 discovered for the one root cause candidate of the demo data) and the discovery rule was supported.
+- Each of the 10 triggers was in the problem state after its cause was provoked: a database nobody synced yet, a storm with and without folding, a sync with a wrong API token, a sync nobody starts, an endpoint that is stopped. Nine of them were also seen in the normal state. The one on the oldest open incident was in the problem state from start to end, because the demo data holds incidents opened in October.
+- The dependency: with "Sync is failing" in the problem state and the last good run older than the limit, "No successful sync for more than 30s" stayed quiet.
+- The limit that closes under the line: with 2 open incidents on the root cause candidate, "More than 1 open incidents" was in the problem state, it stayed there with the limit raised to 2, and closed with the limit at 3.
+- `{$SERVICEDESK.UNMATCHED.MAX}` raised from 0 to 1 with one problem on a host missing from the CMDB: the trigger closed.
+- The thirteen items that discard unchanged values held their value while the others got a new one at each poll, and they took a new value when it changed (the problems listed by Zabbix went from 3 to 16 with the storm on 8.0.1).
+- A sync started through the MCP tool `sync_zabbix_problems` was seen by the template like one from the command line: time since the last successful run 4.2 seconds (8.0.1) and 5.5 seconds (7.0.33) at the next check.
+- The error message is a text item: the message of a wrong token was stored whole. It is 86 characters long, so the 255 characters of a character item were never put to the test.
+
+For these tests the limits were moved on the host (30 seconds in place of 15 minutes, for example) and the endpoint was polled every 10 seconds.
 
 The console output of both sessions and the script that drives them are in servicedesk-agent: `deploy/zabbix/demo-output-template.txt`, `deploy/zabbix/demo-output-template-7.0.txt` and `deploy/zabbix/template_check.py`.
 
@@ -176,7 +189,9 @@ Not tested:
 - The dashboard in a browser. Zabbix imported it and the API lists its eight widgets with their items and graphs resolved, but I have not looked at the rendered page, so the sizes of the widgets are a first guess.
 - A Zabbix proxy between the server and the endpoint.
 - More than one root cause candidate. The demo CMDB has one.
-- Days of running. Each session lasted about six minutes, so nothing is known about history size or about the hourly heartbeat of the discovery rule.
+- Days of running. Each session lasted about eight minutes, so nothing is known about the size of 7 days of history, about the hourly heartbeat of the discovery rule and of the thirteen items, or about the housekeeper.
+- "Storm is not being folded" opening for a moment at the start of a folded storm. The `>0` in its expression is there by reasoning: I never saw that false problem, with or without it.
+- A limit that a count crosses back and forth. The recovery expressions were checked by moving the limit, not the count.
 
 ## Licence
 

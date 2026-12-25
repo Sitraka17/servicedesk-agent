@@ -4,7 +4,7 @@ At 03:12 the production database `db-prod-01` goes down. Zabbix raises 12 proble
 
 The grouping is plain code with no model in it: it costs nothing and gives the same result every time. The model is only there to talk to a human, and it asks before any write.
 
-I work on IT operations and observability. The rest of this page is the agent around that rule (LangGraph, a fake ServiceNow and a real Zabbix through the Model Context Protocol), and how I measure it: 29 evaluation cases and 427 offline tests. There is also a part that looks for anomalies in metric history and predicts when a threshold will be reached. It works with plain rules or with an open-weights time-series model, and its backtest is on this page with the rows where the model loses.
+I work on IT operations and observability. The rest of this page is the agent around that rule (LangGraph, a fake ServiceNow and a real Zabbix through the Model Context Protocol), and how I measure it: 29 evaluation cases and 455 offline tests. There is also a part that looks for anomalies in metric history and predicts when a threshold will be reached. It works with plain rules or with an open-weights time-series model, and its backtest is on this page with the rows where the model loses.
 
 This is a personal project. I build it on my own time and on my own laptop, with invented data. No code, data, tool or account of any employer or client is used in it.
 
@@ -88,7 +88,7 @@ What is verified and what is not:
 - Verified offline: 30 tests on the rule and its edge cases (`tests/test_fold.py`) and 9 on the storm through a fake Zabbix (`tests/test_zabbix_storm.py`).
 - Measured with a model on 24 December 2026: cases 21 to 29, three runs with a local `qwen3.5:4b`. 8 of 9 passed in each run, the storm (case 29) in all three, and case 25 in none. The numbers and my reading of them are in Results. The storm passes with one call to the sync tool, so that pass says the model picked the tool and reported its numbers, and the folding itself is still the rule.
 - Not measured: the same cases without the sync tool, so I cannot say what the tool changes for cases 21 to 28. What I saw is that the model reached for it in cases 28 and 29 only.
-- Verified on GitHub Actions: the offline tier as it was on 24 December, 377 tests (Linux, Python 3.12). The 50 tests added on 25 December for the pipeline metrics and the Zabbix template have run on my laptop only (macOS, Python 3.13), where the tier is now 427 tests. Not verified there: the evaluation tier in its present form, which needs a model key and has not run since the Zabbix cases were added.
+- Verified on GitHub Actions: the offline tier as it was on 24 December, 377 tests (Linux, Python 3.12). The 78 tests added on 25 December for the pipeline metrics and the Zabbix template have run on my laptop only (macOS, Python 3.13), where the tier is now 455 tests. Not verified there: the evaluation tier in its present form, which needs a model key and has not run since the Zabbix cases were added.
 
 ## Open models, two different jobs
 
@@ -365,7 +365,7 @@ flowchart LR
 | Alerts to incidents | `servicenow_mcp/alerts.py` | Takes Prometheus Alertmanager and Zabbix alerts, groups them by server, folds a storm on its probable root cause, and opens or updates incidents. Predictions come in as a third source that never counts for the folding, and a real alert never joins the incident that a prediction opened. No LLM. See below. |
 | Morning briefing | `servicenow_mcp/briefing.py` | Daily health check of the queue, plain SQL, no LLM. See below. |
 | Real Zabbix demo | `deploy/zabbix/` | Docker Compose with the official Zabbix images, a seed that creates one host per CI, a script that raises problems, the storm included, a script that fills four numeric items with weeks of invented history, one that asks Zabbix `timeleft()` to compare, the check of the template, and five captures. See below. |
-| Tests | `tests/` | 427 tests in 27 files: the tools of both servers, the folding rule, the Zabbix client and the sync against an in-process fake Zabbix, the storm, the whole graph going through the real MCP servers with a scripted model, the grader, the 29 cases themselves, the model settings, the report of `--runs`, the copy of the evaluation scores into this page, the 8 files of `predict/`, the pipeline metrics, and the template file checked against the document it reads. No LLM, no network, no Docker and no optional extra needed. |
+| Tests | `tests/` | 455 tests in 27 files: the tools of both servers, the folding rule, the Zabbix client and the sync against an in-process fake Zabbix, the storm, the whole graph going through the real MCP servers with a scripted model, the grader, the 29 cases themselves, the model settings, the report of `--runs`, the copy of the evaluation scores into this page, the 8 files of `predict/`, the pipeline metrics, and the template file checked against the document it reads. No LLM, no network, no Docker and no optional extra needed. |
 | CI | `.github/workflows/ci.yml` | Offline tests on every push, the evaluation on demand. See below. |
 
 ## The 29 cases
@@ -385,7 +385,7 @@ Cases 1 to 20 are the ones of the October tables in the Results section. Cases 2
 
 ```bash
 uv sync --extra gemini --extra ollama
-uv run pytest                                      # 427 tests, no LLM, no network, no Docker
+uv run pytest                                      # 455 tests, no LLM, no network, no Docker
 uv run python -m predict.backtest --no-write       # the forecasters and detectors on the invented series, about 4 s
 export GOOGLE_API_KEY=...                          # or DEMO_LLM=ollama:qwen3:4b
 uv run python -m evals.run_evals                   # all 29 cases, writes evals/results/latest.md
@@ -487,19 +487,65 @@ uv run python -m zabbix_mcp.pipeline --serve 127.0.0.1:9108   # GET /metrics.jso
 uv run python -m deploy.zabbix.template_check                 # import the template, link a host, print items and triggers
 ```
 
-The template is in [deploy/zabbix/template/](deploy/zabbix/template/template_servicedesk_agent_by_http/7.0/README.md), in the folder layout that the Zabbix community templates repository asks for. Its triggers: the endpoint is not answering, the sync is failing, no successful sync for too long, problems left without an incident number, a storm that is not being folded (many problems on almost as many incidents), problems on hosts missing from the CMDB, an incident open for too long, and per root cause candidate "a storm is folded on this server".
+### The template: Servicedesk agent by HTTP
 
-What I measured on 25 December 2026, on Zabbix 7.0.33 and 8.0.1 with the same file (both captures are in `deploy/zabbix/`):
+The template is in [deploy/zabbix/template/](deploy/zabbix/template/template_servicedesk_agent_by_http/7.0/README.md), for Zabbix 7.0 and newer, in the folder layout that the Zabbix community templates repository asks for. One HTTP agent item reads the document, 25 dependent items take their value from it with JSONPath, and a discovery rule adds four items for each server the folding rule can name as a root cause. No agent and no script on the Zabbix side.
 
-- The file imports through `configuration.import`. Exported again from 7.0.33 it is the same file, apart from trailing spaces on two empty lines.
+| Trigger | Severity | What it says |
+|---|---|---|
+| Metrics endpoint is not answering | High | No document for 5 minutes. The state of the sync is unknown. |
+| Sync is failing | High | Two runs in a row ended with an error. The message is in an item. |
+| No successful sync for more than 15m | High | The sync works but nobody starts it. Stays quiet while "Sync is failing" fires. |
+| No successful sync recorded yet | Warning | A new database. |
+| More than 5 problems left unacknowledged | Warning | Problems without an incident number in Zabbix. |
+| Storm is not being folded | Warning | At least 10 problems on almost as many incidents (fewer than 3 per incident). |
+| Problems on hosts missing from the CMDB | Information | Work for a person: complete the CMDB. |
+| Oldest open incident is older than 7d | Information | Work for a person: the pipeline never closes an incident. |
+| Root [server]: Storm folded on this server | Information | Where to look first. |
+| Root [server]: More than 3 open incidents | Warning | Several incidents on a server that others depend on. |
+
+Every limit is a macro on the host. The demo storm on a real Zabbix, as `template_check.py` printed it on 7.0.33 on 25 December 2026. First with `--no-fold`:
+
+```
+  Pipeline: Fold ratio                                2.4
+  Pipeline: Open incidents that track problems        5
+  Pipeline: Problems tracked by open incidents        12
+  PROBLEM  Warning      Pipeline: Storm is not being folded
+```
+
+Then the same storm folded:
+
+```
+  Pipeline: Fold ratio                                12
+  Pipeline: Open incidents that track problems        1
+  Pipeline: Problems tracked by open incidents        12
+  Root [db-prod-01]: Problems folded as symptoms      10
+  ok       Warning      Pipeline: Storm is not being folded
+  PROBLEM  Information  Root [db-prod-01]: Storm folded on this server
+```
+
+And after two runs with a wrong API token:
+
+```
+  Sync: Consecutive failed runs                       2
+  Sync: Error of the last run                         Zabbix API error on problem.get: Invalid params. Session terminated, re-login, please.
+  PROBLEM  High         Pipeline: Sync is failing
+```
+
+Those lines are cut from [deploy/zabbix/demo-output-template-7.0.txt](deploy/zabbix/demo-output-template-7.0.txt). The session on 8.0.1 is in [demo-output-template.txt](deploy/zabbix/demo-output-template.txt), with the same numbers for the storm.
+
+What I measured that day, on Zabbix 7.0.33 and 8.0.1 with the same file, each from a new Zabbix database:
+
+- The file imports through `configuration.import`. Exported again from 7.0.33 it is the same file, apart from two empty lines that Zabbix writes with spaces.
 - The 30 items of the test host hold a value, 4 of them discovered for db-prod-01, the one root cause candidate of the demo data.
-- The storm folded: fold ratio 12 (12 problems on 1 incident), "Storm folded on this server" fires on db-prod-01. The same storm with `--no-fold`: ratio 2.4 (12 problems on 5 incidents), "Storm is not being folded" fires. The default limit of 3 sits between the two.
-- Each of the 10 triggers was seen in the problem state by provoking its cause. For the time limits I lowered the macro on the host (30 seconds in place of 15 minutes).
-- A sync with a wrong token: the second failure in a row fires "Sync is failing", with the message of Zabbix in an item. "No successful sync" depends on it and stayed quiet while it fired.
+- Each of the 10 triggers was seen in the problem state by provoking its cause, and 9 of them in the normal state too. For the time limits I lowered the macro on the host (30 seconds in place of 15 minutes).
+- A sync with a wrong token: the second failure in a row fires "Sync is failing". "No successful sync" depends on it and stayed quiet while it fired, then fired alone once the sync worked again and nobody started it.
+- A sync started by the agent through the MCP tool `sync_zabbix_problems` counts like one from the command line: the next check read a last success about 5 seconds old.
+- With the endpoint stopped, "Metrics endpoint is not answering" fired after the 30 seconds I had set, and cleared when it was back.
 
-One thing the real server taught me. The problems of the template are Zabbix problems, so the sync took them in, found their host missing from the CMDB, and counted them. The trigger "problems on hosts missing from the CMDB" then counted its own problem on the next run and could never close. The sync now leaves alone every problem that carries the template tag `target: servicedesk-agent`, and says how many.
+Two things the real server taught me. The problems of the template are Zabbix problems, so the sync took them in, found their host missing from the CMDB, and counted them. The trigger "problems on hosts missing from the CMDB" then counted its own problem on the next run and could never close. The sync now leaves alone every problem that carries the template tag `target: servicedesk-agent`, and says how many. And a new Zabbix is never all quiet: its built-in host "Zabbix server" is not in the CMDB and soon raises a problem of its own, so that same trigger fires until the limit `{$SERVICEDESK.UNMATCHED.MAX}` is raised or the host gets a CMDB entry.
 
-Not verified: Zabbix 7.4, a proxy, more than one root cause candidate, and the dashboard in a browser (Zabbix imported it and lists its eight widgets, I have not looked at the page). Each session lasted about six minutes. The template is not submitted anywhere.
+Not verified: Zabbix 7.4, a proxy, more than one root cause candidate, the dashboard in a browser (Zabbix imported it and lists its eight widgets, I have not looked at the page), and anything longer than a session of about eight minutes, so nothing about 7 days of history. The template is not submitted anywhere. The steps and the text for the day I propose it are in [deploy/zabbix/template/SUBMISSION.md](deploy/zabbix/template/SUBMISSION.md).
 
 ## CI
 

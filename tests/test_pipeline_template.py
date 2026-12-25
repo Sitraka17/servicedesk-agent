@@ -315,6 +315,18 @@ def test_the_readme_lists_every_macro_item_and_trigger(export, template):
     assert not missing
 
 
+def test_the_submission_notes_name_the_folder_and_the_numbers_of_the_template(export, template):
+    with open(os.path.join(os.path.dirname(FOLDER), "SUBMISSION.md"), encoding="utf-8") as f:
+        notes = f.read()
+    assert os.path.basename(FOLDER) in notes and f"Add {NAME} template for Zabbix 7.0" in notes
+    assert "Nothing has been submitted" in notes and "\u2014" not in notes
+    rule = template["discovery_rules"][0]
+    top = len(all_triggers(export, template)) - sum(len(p.get("trigger_prototypes", [])) for p in rule["item_prototypes"])
+    for claim in (f"{len(template['items']) - 1} dependent", f"{top} triggers", f"{len(template['macros'])} macros",
+                  f"{len(rule['item_prototypes'])} item prototypes", f"{len(export['graphs'])} graphs"):
+        assert claim in notes, claim
+
+
 # the check script, as far as it goes without a Zabbix
 
 def test_macros_from_the_command_line():
