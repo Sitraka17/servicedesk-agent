@@ -30,8 +30,9 @@ One limit: the folding only sees the problems this run takes. When the problem o
 by a maintenance period or is below --min-severity, the root does not count as alerting, so the servers
 that depend on it are not folded and each keeps the ordinary rules.
 
-Every real run from the command line (not a dry run) leaves one row in the table sync_runs: when, how
-long, the counts, or the error. zabbix_mcp/pipeline.py reads it to say whether the sync is alive.
+Every real run (not a dry run) leaves one row in the table sync_runs: when, how long, the counts, or
+the error. That holds for the command line and for the MCP tool sync_zabbix_problems, both go through
+run_recorded. zabbix_mcp/pipeline.py reads the table to say whether the sync is alive.
 """
 
 import argparse
@@ -216,6 +217,24 @@ def remember(started: float, duration: float, result: dict | None = None, error:
         print(f"Could not record this run for the pipeline metrics: {exc}", file=sys.stderr)
 
 
+def run_recorded(min_severity: int | None = None, dry_run: bool = False, fold: bool = True) -> dict:
+    """run(), plus one row in sync_runs for every real run: a good one with its counts, a failed one with its error.
+
+    The command line and the MCP tool both call this, so the pipeline metrics see a sync whoever started it.
+    A dry run is not recorded. The error of a failed run is raised again after it is written down.
+    """
+    started, clock = time.time(), time.monotonic()
+    try:
+        result = run(min_severity, dry_run, fold)
+    except client.ZabbixError as exc:
+        if not dry_run:
+            remember(started, time.monotonic() - clock, error=str(exc))
+        raise
+    if not dry_run:
+        remember(started, time.monotonic() - clock, result)
+    return result
+
+
 def main():
     parser = argparse.ArgumentParser(description="Turn the open Zabbix problems into incidents and acknowledge them.")
     parser.add_argument("--dry-run", action="store_true", help="print what would be done, write nothing anywhere")
@@ -225,15 +244,10 @@ def main():
     parser.add_argument("--no-fold", action="store_true",
                         help="do not fold symptoms on a probable root cause: one incident per server")
     args = parser.parse_args()
-    started, clock = time.time(), time.monotonic()
     try:
-        result = run(args.min_severity, args.dry_run, not args.no_fold)
+        result = run_recorded(args.min_severity, args.dry_run, not args.no_fold)
     except client.ZabbixError as exc:
-        if not args.dry_run:
-            remember(started, time.monotonic() - clock, error=str(exc))
         raise SystemExit(str(exc))
-    if not args.dry_run:
-        remember(started, time.monotonic() - clock, result)
     print(render(result))
     if result["summary"]["acknowledgements_failed"]:
         raise SystemExit(1)

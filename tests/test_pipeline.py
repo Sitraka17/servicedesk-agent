@@ -1,8 +1,11 @@
 """The pipeline metrics: what the sync records, what the document says, and the HTTP server."""
 
+import hashlib
 import json
+import os
 import sqlite3
 import threading
+import time
 import urllib.error
 import urllib.request
 
@@ -13,6 +16,7 @@ from deploy.zabbix import fire
 from servicenow_mcp import server, store
 from tests.fake_zabbix import TOKEN, FakeZabbix
 from zabbix_mcp import client, pipeline, sync
+from zabbix_mcp import server as zabbix_server
 
 NOW = 1798200000.0  # 2026-12-25 12:00:00 UTC
 
@@ -280,10 +284,105 @@ def test_the_sync_survives_a_database_that_refuses_the_record(zabbix, monkeypatc
     assert "Could not record this run for the pipeline metrics: database is locked" in out.err
 
 
-def test_a_database_made_before_the_table_existed_gets_it_on_the_first_read(tmp_path, monkeypatch):
+# the MCP tool records its runs like the command line
+
+def test_a_sync_through_the_mcp_tool_is_recorded(zabbix):
+    storm(zabbix)
+    done = zabbix_server.sync_zabbix_problems()
+    assert done["summary"]["acknowledged"] == 12
+    s = pipeline.collect()["sync"]
+    assert s["runs_recorded"] == 1 and s["last_error"] == 0 and s["consecutive_failures"] == 0
+    assert 0 <= s["last_success_age_seconds"] < 60
+    assert (s["problems_seen"], s["problems_in"], s["problems_folded"], s["problems_acknowledged"]) == (12, 12, 10, 12)
+
+
+def test_a_failing_sync_through_the_mcp_tool_is_recorded_as_failed(zabbix, monkeypatch):
+    monkeypatch.setenv("ZABBIX_TOKEN", "not-the-token")
+    for _ in range(2):
+        assert "Zabbix API error on problem.get" in zabbix_server.sync_zabbix_problems()["error"]
+    s = pipeline.collect()["sync"]
+    assert s["runs_recorded"] == 2 and s["last_error"] == 1 and s["consecutive_failures"] == 2
+    assert s["last_success_age_seconds"] == -1 and "Zabbix API error on problem.get" in s["last_error_message"]
+
+
+def test_a_dry_run_through_the_mcp_tool_records_nothing(zabbix):
+    storm(zabbix)
+    assert zabbix_server.sync_zabbix_problems(dry_run=True)["dry_run"]
+    assert run_rows() in (None, [])
+
+
+def test_run_recorded_raises_the_error_again_after_writing_it_down(zabbix, monkeypatch):
+    monkeypatch.setenv("ZABBIX_TOKEN", "not-the-token")
+    with pytest.raises(client.ZabbixError):
+        sync.run_recorded()
+    assert [r["ok"] for r in run_rows()] == [0]
+    with pytest.raises(client.ZabbixError):
+        sync.run_recorded(dry_run=True)
+    assert len(run_rows()) == 1
+
+
+# reading writes nothing
+
+def digest():
+    with open(store.db_path(), "rb") as f:
+        return hashlib.sha256(f.read()).hexdigest()
+
+
+def test_reading_leaves_the_database_file_as_it_is_and_creates_no_table():
+    before = digest()
     assert run_rows() is None
-    pipeline.collect(NOW)
-    assert run_rows() == []
+    doc = pipeline.collect(NOW)
+    assert doc["sync"]["runs_recorded"] == 0 and doc["sync"]["consecutive_failures"] == 0
+    assert run_rows() is None and digest() == before
+
+
+def test_reading_after_a_sync_leaves_the_file_as_it_is(zabbix, monkeypatch, capsys):
+    storm(zabbix)
+    sync_once(monkeypatch)
+    before = digest()
+    pipeline.collect()
+    assert digest() == before
+
+
+def test_a_missing_database_is_an_error_and_is_not_created(tmp_path, monkeypatch):
+    nowhere = tmp_path / "typo" / "snow.db"
+    monkeypatch.setenv("SNOW_DB", str(nowhere))
+    with pytest.raises(FileNotFoundError, match="no incident database at"):
+        pipeline.collect(NOW)
+    assert not nowhere.exists() and not nowhere.parent.exists()
+
+
+def test_a_database_without_the_dependency_table_has_no_root_candidate():
+    conn = sqlite3.connect(store.db_path())
+    conn.execute("DROP TABLE cmdb_rel")
+    conn.commit()
+    conn.close()
+    assert pipeline.collect(NOW)["roots"] == []
+
+
+def test_a_path_with_characters_that_mean_something_in_a_uri(tmp_path, monkeypatch):
+    odd = tmp_path / "a b#c?d%20"
+    odd.mkdir()
+    monkeypatch.setenv("SNOW_DB", store.reset(str(odd / "snow.db")))
+    assert pipeline.collect(NOW)["incidents"]["open"] == 7
+    assert os.listdir(odd) == ["snow.db"]
+
+
+@pytest.mark.parametrize("summary", ["[1]", "3", '"text"', "null", ""])
+def test_a_summary_that_is_not_an_object_reads_as_no_counts(summary):
+    pipeline.record_sync(NOW - 10, 0.1, {"summary": {"problems_in": 4}, "zabbix": {"problems_open": 4}})
+    with store.connect() as conn:
+        conn.execute("UPDATE sync_runs SET summary = ?", (summary,))
+    s = pipeline.collect(NOW)["sync"]
+    assert s["runs_recorded"] == 1 and s["problems_in"] == 0 and s["last_error"] == 0
+
+
+def test_a_count_that_is_null_in_a_row_reads_as_zero():
+    pipeline.record_sync(NOW - 10, 0.1, {"summary": {"problems_in": None, "folded": None}, "zabbix": {}})
+    with store.connect() as conn:
+        conn.execute("UPDATE sync_runs SET problems_seen = NULL, unacknowledged = NULL")
+    doc = pipeline.collect(NOW)
+    assert no_nulls(doc) and doc["sync"]["problems_in"] == 0 and doc["sync"]["problems_seen"] == 0
 
 
 # the HTTP server
@@ -330,6 +429,59 @@ def test_an_unreadable_database_is_a_500_with_a_reason_not_a_hang(endpoint, monk
         urllib.request.urlopen(endpoint + "/metrics.json", timeout=5)
     assert err.value.code == 500
     assert json.loads(err.value.read()) == {"error": "cannot read the incident database: file is not a database"}
+
+
+def test_any_other_failure_is_a_500_with_its_type_not_a_dropped_connection(endpoint):
+    # Measured before the fix: this row made the request thread raise AttributeError and the client got no answer.
+    pipeline.record_sync(NOW, 0.1, {"summary": {"problems_in": 1}, "zabbix": {}})
+    with store.connect() as conn:
+        conn.execute("UPDATE sync_runs SET summary = ?", ('{"problems_in": "many"}',))
+    with pytest.raises(urllib.error.HTTPError) as err:
+        urllib.request.urlopen(endpoint + "/metrics.json", timeout=5)
+    assert err.value.code == 500
+    assert json.loads(err.value.read())["error"].startswith("cannot build the document: ValueError: invalid literal")
+
+
+def test_a_summary_that_is_a_list_is_answered(endpoint):
+    pipeline.record_sync(NOW, 0.1, {"summary": {"problems_in": 1}, "zabbix": {}})
+    with store.connect() as conn:
+        conn.execute("UPDATE sync_runs SET summary = '[1]'")
+    with urllib.request.urlopen(endpoint + "/metrics.json", timeout=5) as resp:
+        assert resp.status == 200 and json.loads(resp.read())["sync"]["problems_in"] == 0
+
+
+def test_a_missing_database_is_a_500_that_names_the_path_and_creates_nothing(endpoint, tmp_path, monkeypatch):
+    nowhere = tmp_path / "not-there.db"
+    monkeypatch.setenv("SNOW_DB", str(nowhere))
+    with pytest.raises(urllib.error.HTTPError) as err:
+        urllib.request.urlopen(endpoint + "/metrics.json", timeout=5)
+    assert err.value.code == 500
+    assert json.loads(err.value.read()) == {
+        "error": f"cannot read the incident database: no incident database at {nowhere}"}
+    assert not nowhere.exists()
+
+
+def test_a_locked_database_is_given_up_before_a_zabbix_item_would_time_out(endpoint):
+    locker = sqlite3.connect(store.db_path(), isolation_level=None)
+    locker.execute("BEGIN EXCLUSIVE")
+    try:
+        started = time.monotonic()
+        with pytest.raises(urllib.error.HTTPError) as err:
+            urllib.request.urlopen(endpoint + "/metrics.json", timeout=10)
+        took = time.monotonic() - started
+    finally:
+        locker.execute("ROLLBACK")
+        locker.close()
+    assert err.value.code == 500 and "database is locked" in json.loads(err.value.read())["error"]
+    assert took < 3.0  # the default timeout of a Zabbix HTTP agent item
+
+
+def test_without_a_database_the_command_line_stops_with_a_sentence(tmp_path, monkeypatch):
+    monkeypatch.setenv("SNOW_DB", str(tmp_path / "not-there.db"))
+    monkeypatch.setattr("sys.argv", ["pipeline"])
+    with pytest.raises(SystemExit) as stop:
+        pipeline.main()
+    assert str(stop.value).startswith("Cannot read the incident database: no incident database at")
 
 
 def test_the_listen_address():

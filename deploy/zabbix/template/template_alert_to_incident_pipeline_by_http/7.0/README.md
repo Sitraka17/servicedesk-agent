@@ -22,12 +22,12 @@ The incident side of servicedesk-agent is a small SQLite store that stands in fo
   `python -m zabbix_mcp.pipeline --serve 127.0.0.1:9108`
 - The Zabbix server, or the proxy that monitors the host, must reach that address over HTTP.
 
-The endpoint only answers `GET /metrics.json`, has no authentication and writes nothing. It listens on 127.0.0.1 unless told otherwise. The document holds server names from the CMDB, so open it to the Zabbix server only.
+The endpoint only answers `GET /metrics.json`, has no authentication and opens the incident database read-only. When the database file is missing it answers a 500 that names the path, it does not create one. It listens on 127.0.0.1 unless told otherwise. The document holds server names from the CMDB, so open it to the Zabbix server only.
 
 ## Setup
 
-1. Start the endpoint on the machine that holds the incident database, next to the sync: `python -m zabbix_mcp.pipeline --serve HOST:PORT`. Check it with `curl http://HOST:PORT/metrics.json`.
-2. Run the sync on a schedule (`python -m zabbix_mcp.sync`). Every real run leaves one row in the incident database, which is what the endpoint reads, so the numbers survive a restart of the endpoint.
+1. Start the endpoint on the machine that holds the incident database, next to the sync, with `SNOW_DB` set to the same file as for the sync: `python -m zabbix_mcp.pipeline --serve HOST:PORT`. Check it with `curl http://HOST:PORT/metrics.json`.
+2. Run the sync on a schedule (`python -m zabbix_mcp.sync`). Every real run leaves one row in the incident database, whether it was started from the command line or through the MCP tool `sync_zabbix_problems`. A dry run leaves none. The endpoint reads those rows, so the numbers survive a restart of the endpoint.
 3. Import `template_alert_to_incident_pipeline_by_http.yaml` (Data collection, Templates, Import).
 4. Create a host for the pipeline, or take the host of the machine that runs it, and link the template. No interface is needed.
 5. Set `{$PIPELINE.URL}` on the host to the address of the document as the Zabbix server or proxy reaches it.

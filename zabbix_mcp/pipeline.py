@@ -6,7 +6,10 @@
 The sync (zabbix_mcp/sync.py) writes one row per real run into the table sync_runs of the incident
 database, so the numbers survive a restart of this server and of the machine. Everything else is
 counted from the incidents, the alerts and the CMDB at the moment of the request. Nothing is cached
-and nothing is written by a request. No LLM.
+and nothing is written by a request: the database is opened read-only. When the file is missing the
+request fails with a sentence (a 500 over HTTP) and no database is created, so a wrong SNOW_DB cannot
+pass for a pipeline with the seed data in it. A database that has no sync_runs table yet reads as
+"no run recorded". No LLM.
 
 What the document holds:
   sync       the last run: how long ago, how long it took, whether it failed and why, and the counts
@@ -23,15 +26,19 @@ Conventions, so that a dependent item never becomes unsupported: every value is 
 never null. An age that does not exist yet (no successful run, no open incident) is -1. The fold
 ratio is 0 when nothing is tracked.
 
-The server has no authentication and only answers GET. It listens on 127.0.0.1 unless another address
+The server has no authentication and only answers GET. A request that cannot be answered gets a 500
+with the reason as JSON, and a locked database is given up after 2 seconds. It listens on 127.0.0.1 unless another address
 is given, and the document holds server names from the CMDB, so think before opening it wider.
 """
 
 import argparse
 import json
+import os
+import pathlib
 import sqlite3
 import sys
 import time
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -42,6 +49,7 @@ DEFAULT_BIND = "127.0.0.1:9108"
 SCHEMA_VERSION = 1
 KEEP_RUNS = 500         # rows kept in sync_runs, the oldest go first
 ERROR_MAX_CHARS = 500   # an error message is cut there, a stack of them must not fill the table
+READ_TIMEOUT = 2.0      # seconds a request waits for a locked database: under the 3 s of a Zabbix HTTP agent item
 PRIORITIES = (1, 2, 3, 4)
 
 RUNS_TABLE = """CREATE TABLE IF NOT EXISTS sync_runs (
@@ -95,27 +103,51 @@ def _age(text: str | None, now: float) -> float:
     return -1.0
 
 
+@contextmanager
+def read_only():
+    """The incident database, opened so that nothing can be written. A missing file is an error, not a new database."""
+    path = store.db_path()
+    if not os.path.isfile(path):
+        raise FileNotFoundError(f"no incident database at {path}")
+    conn = sqlite3.connect(pathlib.Path(path).resolve().as_uri() + "?mode=ro", uri=True, timeout=READ_TIMEOUT)
+    conn.row_factory = sqlite3.Row
+    try:
+        yield conn
+    finally:
+        conn.close()
+
+
+def _has_table(conn, name: str) -> bool:
+    return conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (name,)).fetchone() is not None
+
+
 def _sync(conn, now: float) -> dict:
-    conn.execute(RUNS_TABLE)
-    last = conn.execute("SELECT * FROM sync_runs ORDER BY id DESC LIMIT 1").fetchone()
-    good = conn.execute("SELECT * FROM sync_runs WHERE ok = 1 ORDER BY id DESC LIMIT 1").fetchone()
+    def one(sql: str):
+        # No table: the sync never ran on this database, which reads like an empty table.
+        return conn.execute(sql).fetchone() if recorded else None
+
+    recorded = _has_table(conn, "sync_runs")
+    last = one("SELECT * FROM sync_runs ORDER BY id DESC LIMIT 1")
+    good = one("SELECT * FROM sync_runs WHERE ok = 1 ORDER BY id DESC LIMIT 1")
     # A failed run still knows what it counted when only the acknowledgements failed.
     counted = last if last is not None and last["summary"] not in (None, "{}") else good
-    summary = json.loads(counted["summary"]) if counted is not None else {}
+    summary = json.loads(counted["summary"] or "{}") if counted is not None else {}
+    if not isinstance(summary, dict):
+        summary = {}  # a row somebody wrote by hand: no counts, not a crash
+    failures = one("SELECT COUNT(*) FROM sync_runs WHERE ok = 0"
+                   " AND id > COALESCE((SELECT MAX(id) FROM sync_runs WHERE ok = 1), 0)")
     out = {
-        "runs_recorded": conn.execute("SELECT COUNT(*) FROM sync_runs").fetchone()[0],
+        "runs_recorded": one("SELECT COUNT(*) FROM sync_runs")[0] if recorded else 0,
         "last_run_age_seconds": max(0.0, round(now - last["started"], 1)) if last is not None else -1.0,
         "last_success_age_seconds": max(0.0, round(now - good["started"], 1)) if good is not None else -1.0,
         "last_duration_seconds": round(last["duration"], 3) if last is not None else 0.0,
         "last_error": 0 if last is None or last["ok"] else 1,
         "last_error_message": "" if last is None else last["error"] or "",
-        "consecutive_failures": conn.execute(
-            "SELECT COUNT(*) FROM sync_runs WHERE ok = 0 AND id > COALESCE((SELECT MAX(id) FROM sync_runs WHERE ok = 1), 0)"
-        ).fetchone()[0],
-        "problems_seen": counted["problems_seen"] if counted is not None else 0,
-        "problems_unacknowledged": counted["unacknowledged"] if counted is not None else 0,
+        "consecutive_failures": failures[0] if failures is not None else 0,
+        "problems_seen": int(counted["problems_seen"] or 0) if counted is not None else 0,
+        "problems_unacknowledged": int(counted["unacknowledged"] or 0) if counted is not None else 0,
     }
-    out.update({name: int(summary.get(key, 0)) for name, key in COUNTS.items()})
+    out.update({name: int(summary.get(key) or 0) for name, key in COUNTS.items()})
     return out
 
 
@@ -140,15 +172,16 @@ def root_candidates(depends_on: dict[str, set[str]]) -> dict[str, int]:
 
 
 def collect(now: float | None = None) -> dict:
-    """The whole document. now is a Unix time, for the tests."""
+    """The whole document. now is a Unix time, for the tests. Reads only, and raises when there is no database."""
     now = time.time() if now is None else now
     states = ",".join("?" * len(store.OPEN_STATES))
-    with store.connect() as conn:
+    with read_only() as conn:
         sync = _sync(conn, now)
         tracked = _tracked(conn)
         open_rows = [dict(r) for r in conn.execute(
             f"SELECT ci, priority, opened_at FROM incidents WHERE state IN ({states})", store.OPEN_STATES)]
-        candidates = root_candidates(store.relations(conn))
+        # A database made before the dependency table existed has no root cause candidate.
+        candidates = root_candidates(store.relations(conn) if _has_table(conn, "cmdb_rel") else {})
 
     carrying = {t["incident"] for t in tracked}
     ages = [age for age in (_age(r["opened_at"], now) for r in open_rows) if age >= 0]
@@ -203,8 +236,10 @@ def make_server(host: str, port: int) -> ThreadingHTTPServer:
                 return
             try:
                 self._send(200, collect())
-            except (sqlite3.Error, ValueError, KeyError, OSError) as exc:
+            except (sqlite3.Error, OSError) as exc:
                 self._send(500, {"error": f"cannot read the incident database: {exc}"})
+            except Exception as exc:  # a row nobody expected: answer with the reason, never drop the connection
+                self._send(500, {"error": f"cannot build the document: {type(exc).__name__}: {exc}"})
 
         def log_message(self, *args):
             pass  # one line per poll would bury everything else
@@ -219,7 +254,10 @@ def main():
                         help=f"answer GET {PATH} until stopped, on {DEFAULT_BIND} when no address is given")
     args = parser.parse_args()
     if not args.serve:
-        print(json.dumps(collect(), indent=2))
+        try:
+            print(json.dumps(collect(), indent=2))
+        except (sqlite3.Error, OSError) as exc:
+            raise SystemExit(f"Cannot read the incident database: {exc}")
         return
     try:
         host, port = parse_bind(args.serve)
