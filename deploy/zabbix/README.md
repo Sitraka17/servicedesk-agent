@@ -120,9 +120,13 @@ uv run python -m zabbix_mcp.sync                            # 12 problems on 1 i
 uv run python -m deploy.zabbix.template_check --no-import   # fold ratio 12, "Storm folded on this server"
 ZABBIX_TOKEN=wrong uv run python -m zabbix_mcp.sync         # twice: "Sync is failing"
 uv run python -m deploy.zabbix.template_check --no-import --macro '{$PIPELINE.SYNC.MAX_AGE}=30s'
+uv run python -m zabbix_mcp.sync                            # a good run, then wait 30 s: "No successful sync for more than 30s"
+uv run python -m deploy.zabbix.template_check --no-import --macro '{$PIPELINE.SYNC.MAX_AGE}=30s'
+uv run python -m zabbix_mcp.sync                            # one more run clears it
+uv run python -m deploy.zabbix.template_check --no-import --macro '{$PIPELINE.SYNC.MAX_AGE}=30s'
 ```
 
-The full console output on Zabbix 8.0.1 is in [demo-output-template.txt](demo-output-template.txt), the same session on 7.0.33 in [demo-output-template-7.0.txt](demo-output-template-7.0.txt). They took 343 and 330 seconds, most of it waiting for the next poll.
+The full console output on Zabbix 8.0.1 is in [demo-output-template.txt](demo-output-template.txt), the same session on 7.0.33 in [demo-output-template-7.0.txt](demo-output-template-7.0.txt). Both start from a new database (`down -v`, then `up -d`), so the import is a first import on both. They took 371 and 345 seconds, most of it waiting for the next poll.
 
 What I measured, the same on both versions:
 
@@ -131,7 +135,8 @@ What I measured, the same on both versions:
 - An empty error message is stored as an empty string, the item stays supported.
 - A macro with a time suffix works as the right side of a comparison: `last(...)>{$PIPELINE.SYNC.MAX_AGE}` with `15m`, and `7d` for the age of the oldest incident.
 - The ten triggers, each seen in the problem state. "Oldest open incident is older than 7d" fires from the start, because the seed data has incidents opened in October.
-- The dependency: after two failed runs "Sync is failing" fired, and with the limit lowered to 30 seconds "No successful sync for more than 30s" stayed quiet. Once a run had worked again and 45 seconds had passed, it fired alone.
+- The quiet state is not ten triggers at rest. With nothing wrong and one sync done, 8.0.1 showed 1 trigger in the problem state (the October incidents) and 7.0.33 showed 2: its sync had met "Utilization of history poller processes over 75%" on the built-in host "Zabbix server", which Zabbix opened for one minute after the start, and counted it as a problem on a host missing from the CMDB. Some four and a half minutes after the start the same host gets "Zabbix agent is not available", and from then on that trigger stays in the problem state on both versions.
+- The dependency: after two failed runs "Sync is failing" fired, and with the limit lowered to 30 seconds "No successful sync for more than 30s" stayed quiet. Once a run had worked again and the last success was 55 seconds old, it fired alone. One more run, and it was back to normal at the next check (last success about 4 seconds old).
 - The endpoint stopped: after 30 seconds without data (lowered from 5 minutes) "Metrics endpoint is not answering" fired, and the items said "Failed to connect to host.docker.internal:9108". Started again, it cleared.
 
 Things I had to get right:
@@ -139,6 +144,8 @@ Things I had to get right:
 - The address. An HTTP agent item is fetched by the Zabbix server, and in this demo the server is in a container, so 127.0.0.1 is the container. With colima on a Mac the container reaches the endpoint on the Mac as `host.docker.internal`, also when the endpoint listens on 127.0.0.1 only. That is what `template_check.py` sets in `{$PIPELINE.URL}`. I have not tried Docker Desktop or Linux.
 - The feedback loop. The problems of the template are Zabbix problems on a host that is not in the CMDB. The sync counted them as "on hosts missing from the CMDB", which fired the trigger of that name, whose problem was counted on the next run: 3, then 4, then 5 unmatched problems, and a trigger that could never close. The sync now leaves alone the problems that carry the template tag `target: servicedesk-agent` and prints how many ("3 problems about this pipeline itself ... left alone").
 - The configuration cache. A macro changed through the API is used by the server after its next cache reload, up to 10 seconds later. My first check read the triggers too early and showed "More than 0 problems left unacknowledged" as fine with a value of 1. The script now waits for values that are 15 seconds newer than the change.
+
+- The start of the server on 8.0.1. In one of the two starts on a new database that I made for these captures, the Zabbix 8.0.1 server logged `cannot initialize supervisor client: Cannot connect to service "supervisor"` six seconds after its start and stopped itself a minute later with exit code 0, while the frontend and the API went on answering. The seed passed, the template imported, and no item ever got a value: `template_check.py` said "25 items without a fresh value" and ended with exit code 1. `docker compose ps -a` shows it (`zabbix-server` is "Exited"). I removed the volume and started again, and that start held. The compose file has no restart policy and I have not added one, since I could not provoke the stop on purpose to test it. I did not see this on 7.0.33 (one start).
 
 Not verified: Zabbix 7.4, a Zabbix proxy, the dashboard in a browser (imported, and the API lists its eight widgets with their items and graphs, but I have not looked at the page), more than one root cause candidate, and anything longer than six minutes. The template has not been submitted to the community repository.
 
