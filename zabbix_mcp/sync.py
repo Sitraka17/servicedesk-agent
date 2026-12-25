@@ -24,18 +24,24 @@ CMDB is fixed. No LLM.
 One limit: the folding only sees the problems this run takes. When the problem of the root is suppressed
 by a maintenance period or is below --min-severity, the root does not count as alerting, so the servers
 that depend on it are not folded and each keeps the ordinary rules.
+
+Every real run from the command line (not a dry run) leaves one row in the table sync_runs: when, how
+long, the counts, or the error. zabbix_mcp/pipeline.py reads it to say whether the sync is alive.
 """
 
 import argparse
 import json
 import os
 import shutil
+import sqlite3
+import sys
 import tempfile
+import time
 from contextlib import contextmanager
 
 from servicenow_mcp import alerts, store
 
-from . import client
+from . import client, pipeline
 
 
 def to_alerts(problems: list[dict]) -> list[alerts.Alert]:
@@ -133,10 +139,17 @@ def run(min_severity: int | None = None, dry_run: bool = False, fold: bool = Tru
             confirmed += len(ack["confirmed"])
         acknowledgements.append(ack)
 
+    written = {e for ack in acknowledgements for e in ack.get("confirmed", [])}
     return {
         "dry_run": dry_run,
         "actions": actions,
         "acknowledgements": acknowledgements,
+        # What Zabbix listed, for the pipeline metrics. unacknowledged counts the problems this run could
+        # take (not suppressed, at or above the minimum severity) that carry no acknowledgement after it.
+        "zabbix": {
+            "problems_open": len(everything),
+            "unacknowledged": sum(1 for p in wanted if not p["acknowledged"] and p["event_id"] not in written),
+        },
         "summary": {
             "problems_in": len(problems),
             "incidents_created": len({a["incident"] for a in actions if a["action"] == "created"}),
@@ -177,6 +190,14 @@ def render(result: dict) -> str:
     return "\n".join(lines)
 
 
+def remember(started: float, duration: float, result: dict | None = None, error: str = ""):
+    """Keep the run for zabbix_mcp/pipeline.py. A sync that worked must not fail because of its own bookkeeping."""
+    try:
+        pipeline.record_sync(started, duration, result, error)
+    except (sqlite3.Error, OSError) as exc:
+        print(f"Could not record this run for the pipeline metrics: {exc}", file=sys.stderr)
+
+
 def main():
     parser = argparse.ArgumentParser(description="Turn the open Zabbix problems into incidents and acknowledge them.")
     parser.add_argument("--dry-run", action="store_true", help="print what would be done, write nothing anywhere")
@@ -186,10 +207,15 @@ def main():
     parser.add_argument("--no-fold", action="store_true",
                         help="do not fold symptoms on a probable root cause: one incident per server")
     args = parser.parse_args()
+    started, clock = time.time(), time.monotonic()
     try:
         result = run(args.min_severity, args.dry_run, not args.no_fold)
     except client.ZabbixError as exc:
+        if not args.dry_run:
+            remember(started, time.monotonic() - clock, error=str(exc))
         raise SystemExit(str(exc))
+    if not args.dry_run:
+        remember(started, time.monotonic() - clock, result)
     print(render(result))
     if result["summary"]["acknowledgements_failed"]:
         raise SystemExit(1)
