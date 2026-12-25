@@ -123,10 +123,10 @@ def test_every_item_reads_a_value_that_the_document_has(template):
     for item in template["items"]:
         if item["type"] != "DEPENDENT":
             continue
-        (step,) = item["preprocessing"]
-        assert step["type"] == "JSONPATH"
+        step, *more = item["preprocessing"]
+        assert step["type"] == "JSONPATH" and [m["type"] for m in more] in ([], ["DISCARD_UNCHANGED_HEARTBEAT"])
         value = follow(doc, step["parameters"][0])   # KeyError: the template asks for something the endpoint lost
-        wanted = str if item.get("value_type") == "CHAR" else (int, float)
+        wanted = str if item.get("value_type") == "TEXT" else (int, float)
         assert isinstance(value, wanted) and not isinstance(value, bool), item["key"]
         if isinstance(value, float):
             assert item.get("value_type") == "FLOAT", item["key"]  # an unsigned item would refuse 2.4 or -1
@@ -151,6 +151,41 @@ def test_the_discovery_rule_and_its_prototypes_read_the_roots(template):
     assert fields == set(root) - {"ci"}
 
 
+def test_the_error_message_is_a_text_item_because_a_character_item_stops_at_255(template):
+    (item,) = [i for i in template["items"] if i["key"] == "pipeline.sync.error_message"]
+    assert item["value_type"] == "TEXT" and item["trends"] == "0"
+    assert pipeline.ERROR_MAX_CHARS > 255  # what the endpoint may send, and a Zabbix character item would cut
+
+
+def test_every_dependent_item_keeps_seven_days_of_history(template):
+    rule = template["discovery_rules"][0]
+    dependents = [i for i in template["items"] if i["type"] == "DEPENDENT"] + rule["item_prototypes"]
+    assert len(dependents) == 29 and all(i["history"] == "7d" for i in dependents)
+    assert "history" not in rule
+
+
+def test_only_items_without_a_trigger_discard_unchanged_values(export, template):
+    rule = template["discovery_rules"][0]
+    everything = template["items"] + rule["item_prototypes"]
+    throttled = {i["key"] for i in everything
+                 if any(s["type"] == "DISCARD_UNCHANGED_HEARTBEAT" for s in i.get("preprocessing", []))}
+    assert throttled == {
+        "pipeline.incidents.p1", "pipeline.incidents.p2", "pipeline.incidents.p3", "pipeline.incidents.p4",
+        "pipeline.sync.problems_seen", "pipeline.sync.problems_in", "pipeline.sync.incidents_created",
+        "pipeline.sync.incidents_updated", "pipeline.sync.problems_folded", "pipeline.sync.problems_acknowledged",
+        "pipeline.sync.acknowledgements_failed", "pipeline.sync.checks_cleared", "pipeline.root.dependents[{#CI}]"}
+    for i in everything:
+        if i["key"] in throttled:
+            assert i["preprocessing"][-1] == {"type": "DISCARD_UNCHANGED_HEARTBEAT", "parameters": ["1h"]}
+    # An item that a trigger reads gets a value at every poll. A trigger is computed again when a value
+    # comes in, so a changed limit would otherwise wait for the heartbeat, and nodata() would fire.
+    in_a_trigger = {key for t in all_triggers(export, template)
+                    for text in (t["expression"], t.get("recovery_expression", ""))
+                    for _, key in re.findall(r"\(/([^/]+)/([^,)]+(?:\[[^\]]*\])?)", text)}
+    assert "pipeline.sync.last_run_age" in in_a_trigger and len(in_a_trigger) == 10
+    assert not throttled & in_a_trigger
+
+
 # triggers, macros, dashboard
 
 def test_every_macro_that_is_used_is_defined_with_a_description_and_the_other_way_round(export, template):
@@ -172,9 +207,55 @@ def test_trigger_expressions_only_name_items_of_this_template(export, template):
     for t in triggers:
         named = re.findall(r"\(/([^/]+)/([^,)]+(?:\[[^\]]*\])?)", t["expression"])
         assert named, t["name"]
+        named += re.findall(r"\(/([^/]+)/([^,)]+(?:\[[^\]]*\])?)", t.get("recovery_expression", ""))
         for host, key in named:
             assert host == NAME and key in keys, t["expression"]
+        assert ("recovery_expression" in t) == (t.get("recovery_mode") == "RECOVERY_EXPRESSION")
         assert t["priority"] in {"INFO", "WARNING", "AVERAGE", "HIGH"} and t["description"]
+
+
+def trigger(export, template, name):
+    (found,) = [t for t in all_triggers(export, template) if t["name"] == name]
+    return found
+
+
+def test_the_storm_trigger_leaves_out_the_ratio_of_nothing_tracked(export, template):
+    # 0 is what the endpoint sends when nothing is tracked, and 0 is under any limit.
+    assert pipeline.collect()["pipeline"]["fold_ratio"] == 0
+    t = trigger(export, template, "Pipeline: Storm is not being folded")
+    key = f"last(/{NAME}/pipeline.fold.ratio)"
+    assert t["expression"] == (f"last(/{NAME}/pipeline.problems.tracked)>={{$PIPELINE.STORM.MIN}}"
+                               f" and {key}<{{$PIPELINE.FOLD.MIN}} and {key}>0")
+
+
+def test_the_two_count_triggers_close_under_the_limit_not_at_it(export, template):
+    for name, key, macro in (
+            ("Pipeline: More than {$PIPELINE.UNACKED.MAX} problems left unacknowledged",
+             "pipeline.sync.problems_unacknowledged", "{$PIPELINE.UNACKED.MAX}"),
+            ("Root [{#CI}]: More than {$PIPELINE.ROOT.INCIDENTS.MAX} open incidents",
+             "pipeline.root.incidents[{#CI}]", "{$PIPELINE.ROOT.INCIDENTS.MAX}")):
+        t = trigger(export, template, name)
+        value = f"last(/{NAME}/{key})"
+        assert t["expression"] == f"{value}>{macro}"
+        # "or =0" so that a limit of 0 can close too: nothing is under 0.
+        assert t["recovery_expression"] == f"{value}<{macro} or {value}=0"
+    others = [t for t in all_triggers(export, template) if "recovery_expression" in t]
+    assert len(others) == 2
+
+
+def test_a_silent_endpoint_is_as_serious_as_a_sync_that_fails(export, template):
+    silent = trigger(export, template, "Pipeline: Metrics endpoint is not answering")
+    assert silent["priority"] == "HIGH" == trigger(export, template, "Pipeline: Sync is failing")["priority"]
+    assert "the state of the sync is unknown" in silent["description"]
+    assert silent["expression"] == f"nodata(/{NAME}/pipeline.sync.last_run_age,{{$PIPELINE.NODATA}})=1"
+
+
+def test_the_limit_for_hosts_missing_from_the_cmdb_is_a_macro(export, template):
+    t = trigger(export, template, "Pipeline: Problems on hosts missing from the CMDB")
+    assert t["expression"] == f"last(/{NAME}/pipeline.sync.problems_unmatched)>{{$PIPELINE.UNMATCHED.MAX}}"
+    assert {m["macro"]: m["value"] for m in template["macros"]}["{$PIPELINE.UNMATCHED.MAX}"] == "0"
+    assert [m["macro"] for m in template["macros"]] == sorted(m["macro"] for m in template["macros"])
+    assert len(template["macros"]) == 11
 
 
 def test_dependencies_point_to_a_trigger_that_exists_with_the_same_expression(export, template):
@@ -246,7 +327,7 @@ def test_macros_from_the_command_line():
 
 def item(name, **over):
     base = {"name": name, "key": name.lower(), "units": "", "value": "1", "clock": 200, "supported": True,
-            "error": "", "discovered": False, "master": False, "stored": True}
+            "error": "", "discovered": False, "master": False, "stored": True, "throttled": False}
     return {**base, **over}
 
 
@@ -254,6 +335,14 @@ def test_an_item_is_missing_when_it_is_old_or_not_supported_but_not_when_it_is_n
     rows = [item("fresh"), item("old", clock=50), item("broken", supported=False, error="no such path"),
             item("master", stored=False, clock=0, master=True)]
     assert [i["name"] for i in template_check.missing(rows, since=100)] == ["old", "broken"]
+
+
+def test_an_item_that_discards_unchanged_values_may_hold_an_old_one_but_must_hold_one():
+    rows = [item("same", clock=50, throttled=True), item("never", clock=0, throttled=True),
+            item("broken", clock=50, throttled=True, supported=False)]
+    assert [i["name"] for i in template_check.missing(rows, since=100)] == ["never", "broken"]
+    text = template_check.render(rows, [], [], since=100)
+    assert re.search(r"same\s+1  \(unchanged, not stored again\)\n", text) and "NO FRESH VALUE" in text
 
 
 def test_the_report_names_what_is_wrong():

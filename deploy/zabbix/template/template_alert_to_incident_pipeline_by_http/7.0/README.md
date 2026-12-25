@@ -45,6 +45,7 @@ The sync leaves the problems of this template alone: it recognises them by the t
 | `{$PIPELINE.SYNC.MAX_AGE}` | `15m` | Longest acceptable time since the last successful run of the sync. |
 | `{$PIPELINE.SYNC.FAILURES}` | `2` | Consecutive failed runs of the sync from which the trigger fires. |
 | `{$PIPELINE.UNACKED.MAX}` | `5` | Problems left unacknowledged after a run above which the warning trigger fires. |
+| `{$PIPELINE.UNMATCHED.MAX}` | `0` | Problems on hosts missing from the CMDB above which the information trigger fires. |
 | `{$PIPELINE.STORM.MIN}` | `10` | Problems tracked at the same time from which the fold ratio is judged. |
 | `{$PIPELINE.FOLD.MIN}` | `3` | Fold ratio (problems per incident) under which a storm counts as not folded. |
 | `{$PIPELINE.INCIDENT.MAX_AGE}` | `7d` | Age of the oldest open incident above which the information trigger fires. |
@@ -63,7 +64,7 @@ All items except the first are dependent items of `pipeline.metrics.get`.
 | Sync: Time since the last successful run | `pipeline.sync.last_success_age` | `$.sync.last_success_age_seconds` | Seconds since the last run without error started. -1 when no run has succeeded yet. |
 | Sync: Duration of the last run | `pipeline.sync.duration` | `$.sync.last_duration_seconds` | Wall time of the last run, failed or not. |
 | Sync: Result of the last run | `pipeline.sync.error` | `$.sync.last_error` | 0 OK, 1 Failed (value map). A run whose acknowledgements were refused counts as failed. |
-| Sync: Error of the last run | `pipeline.sync.error_message` | `$.sync.last_error_message` | The error message of the last run, empty when it succeeded. |
+| Sync: Error of the last run | `pipeline.sync.error_message` | `$.sync.last_error_message` | Text. The error message of the last run, empty when it succeeded. The endpoint cuts it at 500 characters, which a character item (255) would not hold. |
 | Sync: Consecutive failed runs | `pipeline.sync.failures` | `$.sync.consecutive_failures` | Failed runs since the last successful one. |
 | Sync: Open problems listed by Zabbix | `pipeline.sync.problems_seen` | `$.sync.problems_seen` | Open problems that `problem.get` returned to the last run, suppressed ones included. |
 | Sync: Problems taken by the last run | `pipeline.sync.problems_in` | `$.sync.problems_in` | Problems the last run turned into incident work. 0 when everything was tracked already. |
@@ -87,27 +88,31 @@ All items except the first are dependent items of `pipeline.metrics.get`.
 
 The counts of "the last run" are those of the last run that produced counts. After a run that failed before it could read Zabbix, they stay at the values of the last good run, and the three items on the result say that the picture is old.
 
+Every dependent item keeps 7 days of history and the default trends. Thirteen of them only store a value when it changes, and at least once an hour ("Discard unchanged with heartbeat", 1h): the four priorities, the number of servers behind each root cause candidate, and eight counts of the last run (problems listed, taken, folded and acknowledged, incidents created and updated, failed acknowledgement calls, checks cleared). No item that a trigger reads is among them. Zabbix computes a trigger again when a value comes in, so on such an item a changed limit would wait for the heartbeat, and `nodata()` on the time since the last run needs a value at every poll.
+
 The "Pipeline" and "Incidents" items are not taken from the last run. The endpoint counts them in the incident database at each request, so they move when a person resolves an incident between two runs.
 
 ## Triggers
 
 | Name | Severity | Expression | Depends on |
 |---|---|---|---|
-| Pipeline: Metrics endpoint is not answering | Average | `nodata(pipeline.sync.last_run_age,{$PIPELINE.NODATA})=1` | |
+| Pipeline: Metrics endpoint is not answering | High | `nodata(pipeline.sync.last_run_age,{$PIPELINE.NODATA})=1` | |
 | Pipeline: Sync is failing | High | `last(pipeline.sync.failures)>={$PIPELINE.SYNC.FAILURES}` | |
 | Pipeline: No successful sync for more than {$PIPELINE.SYNC.MAX_AGE} | High | `last(pipeline.sync.last_success_age)>{$PIPELINE.SYNC.MAX_AGE}` | Pipeline: Sync is failing |
 | Pipeline: No successful sync recorded yet | Warning | `last(pipeline.sync.last_success_age)<0` | Pipeline: Sync is failing |
 | Pipeline: More than {$PIPELINE.UNACKED.MAX} problems left unacknowledged | Warning | `last(pipeline.sync.problems_unacknowledged)>{$PIPELINE.UNACKED.MAX}` | Pipeline: Sync is failing |
-| Pipeline: Storm is not being folded | Warning | `last(pipeline.problems.tracked)>={$PIPELINE.STORM.MIN} and last(pipeline.fold.ratio)<{$PIPELINE.FOLD.MIN}` | |
-| Pipeline: Problems on hosts missing from the CMDB | Information | `last(pipeline.sync.problems_unmatched)>0` | |
+| Pipeline: Storm is not being folded | Warning | `last(pipeline.problems.tracked)>={$PIPELINE.STORM.MIN} and last(pipeline.fold.ratio)<{$PIPELINE.FOLD.MIN} and last(pipeline.fold.ratio)>0` | |
+| Pipeline: Problems on hosts missing from the CMDB | Information | `last(pipeline.sync.problems_unmatched)>{$PIPELINE.UNMATCHED.MAX}` | |
 | Pipeline: Oldest open incident is older than {$PIPELINE.INCIDENT.MAX_AGE} | Information | `last(pipeline.incidents.oldest_age)>{$PIPELINE.INCIDENT.MAX_AGE}` | |
 
 How to read them:
 
 - "Sync is failing" is the cause, "No successful sync for more than ..." its consequence, hence the dependency. A sync that runs and fails shows the first one only, with the message in the item "Sync: Error of the last run". When the second one fires alone, the sync works but nobody starts it: look at the scheduler.
-- "Storm is not being folded" means many problems on almost as many incidents. Either the servers are unrelated, or the dependency table of the CMDB does not hold what links them, or the sync runs with `--no-fold`.
-- "Metrics endpoint is not answering" also fires when the endpoint answers an error, because the master item is then not supported and the dependent items get no value. The other triggers keep their last state until it is back.
+- "Storm is not being folded" means many problems on almost as many incidents. Either the servers are unrelated, or the dependency table of the CMDB does not hold what links them, or the sync runs with `--no-fold`. The ratio 0 stands for "nothing tracked" and is left out of the expression: the count and the ratio are two items, and a storm that starts from nothing could otherwise be judged on the new count and the old ratio.
+- "Metrics endpoint is not answering" also fires when the endpoint answers an error (a missing database file, for example), because the master item is then not supported and the dependent items get no value. The other triggers keep their last state until it is back, so while it fires the state of the sync is unknown. The endpoint runs next to the sync, and what stops one often stops the other: treat it as a sync that is down. That is why it is High.
+- "More than ... problems left unacknowledged" opens above the limit and closes under it (recovery expression `last(...)<{$PIPELINE.UNACKED.MAX} or last(...)=0`), not at it, so a count that moves by one around the limit does not open and close a problem each time. The trigger prototype on the open incidents of a root cause candidate works the same way.
 - The two information triggers are work for a person, not outages: complete the CMDB, close or chase an old incident. The pipeline never closes an incident itself.
+- On a new Zabbix, "Problems on hosts missing from the CMDB" fires soon: the built-in host "Zabbix server" is not in the CMDB and raises "Zabbix agent is not available" when no agent runs next to it. A host that is monitored on purpose without a CMDB entry needs a row in the CMDB, or a higher `{$PIPELINE.UNMATCHED.MAX}`.
 
 ## Discovery
 
@@ -127,7 +132,7 @@ A root cause candidate is a server that at least two other servers depend on in 
 | Trigger prototype | Severity | Expression |
 |---|---|---|
 | Root [{#CI}]: Storm folded on this server | Information | `last(pipeline.root.problems_folded[{#CI}])>0` |
-| Root [{#CI}]: More than {$PIPELINE.ROOT.INCIDENTS.MAX} open incidents | Warning | `last(pipeline.root.incidents[{#CI}])>{$PIPELINE.ROOT.INCIDENTS.MAX}` |
+| Root [{#CI}]: More than {$PIPELINE.ROOT.INCIDENTS.MAX} open incidents | Warning | `last(pipeline.root.incidents[{#CI}])>{$PIPELINE.ROOT.INCIDENTS.MAX}`, closes under the limit |
 
 "Storm folded on this server" says where to look first. It is a dependency rule read from the CMDB, not a diagnosis.
 

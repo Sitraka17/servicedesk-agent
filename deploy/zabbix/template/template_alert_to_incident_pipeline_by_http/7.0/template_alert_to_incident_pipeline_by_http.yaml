@@ -25,6 +25,7 @@ zabbix_export:
           type: DEPENDENT
           key: pipeline.fold.ratio
           delay: '0'
+          history: 7d
           value_type: FLOAT
           description: 'Problems tracked divided by the incidents that track them. 1 means one incident per problem, 12 means twelve problems on one incident. 0 when nothing is tracked.'
           preprocessing:
@@ -41,6 +42,7 @@ zabbix_export:
           type: DEPENDENT
           key: pipeline.incidents.oldest_age
           delay: '0'
+          history: 7d
           value_type: FLOAT
           units: s
           description: 'Seconds since the oldest open incident was opened. -1 when no incident is open.'
@@ -67,6 +69,7 @@ zabbix_export:
           type: DEPENDENT
           key: pipeline.incidents.open
           delay: '0'
+          history: 7d
           description: 'Open incidents (New, In Progress, On Hold), whoever opened them.'
           preprocessing:
             - type: JSONPATH
@@ -82,11 +85,15 @@ zabbix_export:
           type: DEPENDENT
           key: pipeline.incidents.p1
           delay: '0'
+          history: 7d
           description: 'Open incidents with priority 1 (critical).'
           preprocessing:
             - type: JSONPATH
               parameters:
                 - $.incidents.p1
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - 1h
           master_item:
             key: pipeline.metrics.get
           tags:
@@ -97,11 +104,15 @@ zabbix_export:
           type: DEPENDENT
           key: pipeline.incidents.p2
           delay: '0'
+          history: 7d
           description: 'Open incidents with priority 2 (high).'
           preprocessing:
             - type: JSONPATH
               parameters:
                 - $.incidents.p2
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - 1h
           master_item:
             key: pipeline.metrics.get
           tags:
@@ -112,11 +123,15 @@ zabbix_export:
           type: DEPENDENT
           key: pipeline.incidents.p3
           delay: '0'
+          history: 7d
           description: 'Open incidents with priority 3 (moderate).'
           preprocessing:
             - type: JSONPATH
               parameters:
                 - $.incidents.p3
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - 1h
           master_item:
             key: pipeline.metrics.get
           tags:
@@ -127,11 +142,15 @@ zabbix_export:
           type: DEPENDENT
           key: pipeline.incidents.p4
           delay: '0'
+          history: 7d
           description: 'Open incidents with priority 4 (low).'
           preprocessing:
             - type: JSONPATH
               parameters:
                 - $.incidents.p4
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - 1h
           master_item:
             key: pipeline.metrics.get
           tags:
@@ -142,6 +161,7 @@ zabbix_export:
           type: DEPENDENT
           key: pipeline.incidents.tracking
           delay: '0'
+          history: 7d
           description: 'Open incidents with at least one Zabbix problem that still fires.'
           preprocessing:
             - type: JSONPATH
@@ -170,6 +190,7 @@ zabbix_export:
           type: DEPENDENT
           key: pipeline.problems.tracked
           delay: '0'
+          history: 7d
           description: 'Zabbix problems that still fire and are attached to an incident that is open.'
           preprocessing:
             - type: JSONPATH
@@ -185,11 +206,15 @@ zabbix_export:
           type: DEPENDENT
           key: pipeline.sync.acknowledgements_failed
           delay: '0'
+          history: 7d
           description: 'Incidents whose problems could not be acknowledged in Zabbix by the last run.'
           preprocessing:
             - type: JSONPATH
               parameters:
                 - $.sync.acknowledgements_failed
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - 1h
           master_item:
             key: pipeline.metrics.get
           tags:
@@ -200,11 +225,15 @@ zabbix_export:
           type: DEPENDENT
           key: pipeline.sync.checks_cleared
           delay: '0'
+          history: 7d
           description: 'Tracked checks that Zabbix no longer listed and that the last run marked as cleared.'
           preprocessing:
             - type: JSONPATH
               parameters:
                 - $.sync.checks_cleared
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - 1h
           master_item:
             key: pipeline.metrics.get
           tags:
@@ -215,6 +244,7 @@ zabbix_export:
           type: DEPENDENT
           key: pipeline.sync.duration
           delay: '0'
+          history: 7d
           value_type: FLOAT
           units: s
           description: 'Wall time of the last run, failed or not.'
@@ -232,6 +262,7 @@ zabbix_export:
           type: DEPENDENT
           key: pipeline.sync.error
           delay: '0'
+          history: 7d
           description: '0 when the last run ended without error, 1 when it failed. A run whose acknowledgements were refused by Zabbix counts as failed.'
           valuemap:
             name: 'Pipeline sync result'
@@ -249,7 +280,8 @@ zabbix_export:
           type: DEPENDENT
           key: pipeline.sync.error_message
           delay: '0'
-          value_type: CHAR
+          history: 7d
+          value_type: TEXT
           trends: '0'
           description: 'The error message of the last run, empty when it succeeded.'
           preprocessing:
@@ -266,6 +298,7 @@ zabbix_export:
           type: DEPENDENT
           key: pipeline.sync.failures
           delay: '0'
+          history: 7d
           description: 'Failed runs since the last successful one.'
           preprocessing:
             - type: JSONPATH
@@ -290,11 +323,15 @@ zabbix_export:
           type: DEPENDENT
           key: pipeline.sync.incidents_created
           delay: '0'
+          history: 7d
           description: 'Incidents the last run opened.'
           preprocessing:
             - type: JSONPATH
               parameters:
                 - $.sync.incidents_created
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - 1h
           master_item:
             key: pipeline.metrics.get
           tags:
@@ -305,11 +342,15 @@ zabbix_export:
           type: DEPENDENT
           key: pipeline.sync.incidents_updated
           delay: '0'
+          history: 7d
           description: 'Open incidents that got a work note from the last run.'
           preprocessing:
             - type: JSONPATH
               parameters:
                 - $.sync.incidents_updated
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - 1h
           master_item:
             key: pipeline.metrics.get
           tags:
@@ -320,6 +361,7 @@ zabbix_export:
           type: DEPENDENT
           key: pipeline.sync.last_run_age
           delay: '0'
+          history: 7d
           value_type: FLOAT
           units: s
           description: 'Seconds since the last run of the sync started, failed or not. -1 when no run is recorded.'
@@ -336,8 +378,8 @@ zabbix_export:
             - uuid: 37cad9ab0d49489398cd0c0fc33edfdf
               expression: 'nodata(/Alert to incident pipeline by HTTP/pipeline.sync.last_run_age,{$PIPELINE.NODATA})=1'
               name: 'Pipeline: Metrics endpoint is not answering'
-              priority: AVERAGE
-              description: 'No value came from the metrics endpoint for {$PIPELINE.NODATA}. The endpoint is down, not reachable from the Zabbix server or proxy, or it answers an error. The other triggers keep their last state until it is back.'
+              priority: HIGH
+              description: 'No value came from the metrics endpoint for {$PIPELINE.NODATA}. The endpoint is down, not reachable from the Zabbix server or proxy, or it answers an error. The other triggers keep their last state until it is back, so the state of the sync is unknown while this one fires: the endpoint runs next to the sync, and what stops one often stops the other. Treat it as a sync that is down until proven otherwise.'
               tags:
                 - tag: scope
                   value: availability
@@ -346,6 +388,7 @@ zabbix_export:
           type: DEPENDENT
           key: pipeline.sync.last_success_age
           delay: '0'
+          history: 7d
           value_type: FLOAT
           units: s
           description: 'Seconds since the last run that ended without error started. -1 when no run has succeeded yet.'
@@ -386,11 +429,15 @@ zabbix_export:
           type: DEPENDENT
           key: pipeline.sync.problems_acknowledged
           delay: '0'
+          history: 7d
           description: 'Problems the last run acknowledged in Zabbix with their incident number.'
           preprocessing:
             - type: JSONPATH
               parameters:
                 - $.sync.problems_acknowledged
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - 1h
           master_item:
             key: pipeline.metrics.get
           tags:
@@ -401,11 +448,15 @@ zabbix_export:
           type: DEPENDENT
           key: pipeline.sync.problems_folded
           delay: '0'
+          history: 7d
           description: 'Problems the last run attached as symptoms to the incident of a probable root cause.'
           preprocessing:
             - type: JSONPATH
               parameters:
                 - $.sync.problems_folded
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - 1h
           master_item:
             key: pipeline.metrics.get
           tags:
@@ -416,11 +467,15 @@ zabbix_export:
           type: DEPENDENT
           key: pipeline.sync.problems_in
           delay: '0'
+          history: 7d
           description: 'Problems the last run turned into incident work. 0 when everything was tracked already.'
           preprocessing:
             - type: JSONPATH
               parameters:
                 - $.sync.problems_in
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - 1h
           master_item:
             key: pipeline.metrics.get
           tags:
@@ -431,11 +486,15 @@ zabbix_export:
           type: DEPENDENT
           key: pipeline.sync.problems_seen
           delay: '0'
+          history: 7d
           description: 'Open problems that problem.get returned to the last run, suppressed ones included.'
           preprocessing:
             - type: JSONPATH
               parameters:
                 - $.sync.problems_seen
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - 1h
           master_item:
             key: pipeline.metrics.get
           tags:
@@ -446,6 +505,7 @@ zabbix_export:
           type: DEPENDENT
           key: pipeline.sync.problems_unacknowledged
           delay: '0'
+          history: 7d
           description: 'Problems the last run could take (not suppressed, at or above its minimum severity) that carried no acknowledgement after it. Problems on hosts missing from the CMDB are never acknowledged and stay in this count.'
           preprocessing:
             - type: JSONPATH
@@ -459,9 +519,11 @@ zabbix_export:
           triggers:
             - uuid: 2664e1253cea48e0beeffd8e78ab854c
               expression: 'last(/Alert to incident pipeline by HTTP/pipeline.sync.problems_unacknowledged)>{$PIPELINE.UNACKED.MAX}'
+              recovery_mode: RECOVERY_EXPRESSION
+              recovery_expression: 'last(/Alert to incident pipeline by HTTP/pipeline.sync.problems_unacknowledged)<{$PIPELINE.UNACKED.MAX} or last(/Alert to incident pipeline by HTTP/pipeline.sync.problems_unacknowledged)=0'
               name: 'Pipeline: More than {$PIPELINE.UNACKED.MAX} problems left unacknowledged'
               priority: WARNING
-              description: 'After the last run, more than {$PIPELINE.UNACKED.MAX} problems carry no incident number in Zabbix. Either Zabbix refuses the acknowledgements (permissions of the API token), or many problems are on hosts that are missing from the CMDB.'
+              description: 'After the last run, more than {$PIPELINE.UNACKED.MAX} problems carry no incident number in Zabbix. Either Zabbix refuses the acknowledgements (permissions of the API token), or many problems are on hosts that are missing from the CMDB. The problem closes when the count is under the limit, not at the limit, so a count that moves by one around it does not open and close a problem each time.'
               dependencies:
                 - name: 'Pipeline: Sync is failing'
                   expression: 'last(/Alert to incident pipeline by HTTP/pipeline.sync.failures)>={$PIPELINE.SYNC.FAILURES}'
@@ -473,6 +535,7 @@ zabbix_export:
           type: DEPENDENT
           key: pipeline.sync.problems_unmatched
           delay: '0'
+          history: 7d
           description: 'Problems of the last run whose host is not a configuration item. No incident is opened for them.'
           preprocessing:
             - type: JSONPATH
@@ -485,10 +548,10 @@ zabbix_export:
               value: sync
           triggers:
             - uuid: 5f3fa1e5d5c444b6873d1a2ebb97105b
-              expression: 'last(/Alert to incident pipeline by HTTP/pipeline.sync.problems_unmatched)>0'
+              expression: 'last(/Alert to incident pipeline by HTTP/pipeline.sync.problems_unmatched)>{$PIPELINE.UNMATCHED.MAX}'
               name: 'Pipeline: Problems on hosts missing from the CMDB'
               priority: INFO
-              description: 'The last run saw problems on hosts that the CMDB does not know. They get no incident and are reported on every run until the CMDB is completed.'
+              description: 'The last run saw problems on hosts that the CMDB does not know. They get no incident and are reported on every run until the CMDB is completed. Hosts that are monitored on purpose without a CMDB entry, like the Zabbix server itself, need a row in the CMDB or a higher {$PIPELINE.UNMATCHED.MAX}.'
               tags:
                 - tag: scope
                   value: notice
@@ -505,11 +568,15 @@ zabbix_export:
               type: DEPENDENT
               key: 'pipeline.root.dependents[{#CI}]'
               delay: '0'
+              history: 7d
               description: 'Servers that depend on {#CI} in the CMDB, directly or through another server.'
               preprocessing:
                 - type: JSONPATH
                   parameters:
                     - '$.roots[?(@.ci==''{#CI}'')].dependents.first()'
+                - type: DISCARD_UNCHANGED_HEARTBEAT
+                  parameters:
+                    - 1h
               master_item:
                 key: pipeline.metrics.get
               tags:
@@ -522,6 +589,7 @@ zabbix_export:
               type: DEPENDENT
               key: 'pipeline.root.incidents[{#CI}]'
               delay: '0'
+              history: 7d
               description: 'Open incidents on {#CI}.'
               preprocessing:
                 - type: JSONPATH
@@ -537,9 +605,11 @@ zabbix_export:
               trigger_prototypes:
                 - uuid: 92294b6b4e62457489312350cafc8803
                   expression: 'last(/Alert to incident pipeline by HTTP/pipeline.root.incidents[{#CI}])>{$PIPELINE.ROOT.INCIDENTS.MAX}'
+                  recovery_mode: RECOVERY_EXPRESSION
+                  recovery_expression: 'last(/Alert to incident pipeline by HTTP/pipeline.root.incidents[{#CI}])<{$PIPELINE.ROOT.INCIDENTS.MAX} or last(/Alert to incident pipeline by HTTP/pipeline.root.incidents[{#CI}])=0'
                   name: 'Root [{#CI}]: More than {$PIPELINE.ROOT.INCIDENTS.MAX} open incidents'
                   priority: WARNING
-                  description: 'More than {$PIPELINE.ROOT.INCIDENTS.MAX} incidents are open on {#CI}, a server that others depend on. Check whether they describe the same outage.'
+                  description: 'More than {$PIPELINE.ROOT.INCIDENTS.MAX} incidents are open on {#CI}, a server that others depend on. Check whether they describe the same outage. The problem closes when the count is under the limit, not at the limit.'
                   tags:
                     - tag: scope
                       value: notice
@@ -548,6 +618,7 @@ zabbix_export:
               type: DEPENDENT
               key: 'pipeline.root.problems_folded[{#CI}]'
               delay: '0'
+              history: 7d
               description: 'Problems of the servers that depend on {#CI}, attached as symptoms to an open incident of {#CI}.'
               preprocessing:
                 - type: JSONPATH
@@ -574,6 +645,7 @@ zabbix_export:
               type: DEPENDENT
               key: 'pipeline.root.problems_own[{#CI}]'
               delay: '0'
+              history: 7d
               description: 'Problems of {#CI} itself that still fire on an open incident of {#CI}.'
               preprocessing:
                 - type: JSONPATH
@@ -631,6 +703,9 @@ zabbix_export:
         - macro: '{$PIPELINE.UNACKED.MAX}'
           value: '5'
           description: 'Problems left unacknowledged after a run above which the warning trigger fires.'
+        - macro: '{$PIPELINE.UNMATCHED.MAX}'
+          value: '0'
+          description: 'Problems on hosts missing from the CMDB above which the information trigger fires.'
         - macro: '{$PIPELINE.URL}'
           value: 'http://127.0.0.1:9108/metrics.json'
           description: 'Address of the metrics document, as the Zabbix server or proxy reaches it.'
@@ -762,10 +837,10 @@ zabbix_export:
               newvalue: Failed
   triggers:
     - uuid: c282a9d7f0044d1d87e67a73f3dc36bb
-      expression: 'last(/Alert to incident pipeline by HTTP/pipeline.problems.tracked)>={$PIPELINE.STORM.MIN} and last(/Alert to incident pipeline by HTTP/pipeline.fold.ratio)<{$PIPELINE.FOLD.MIN}'
+      expression: 'last(/Alert to incident pipeline by HTTP/pipeline.problems.tracked)>={$PIPELINE.STORM.MIN} and last(/Alert to incident pipeline by HTTP/pipeline.fold.ratio)<{$PIPELINE.FOLD.MIN} and last(/Alert to incident pipeline by HTTP/pipeline.fold.ratio)>0'
       name: 'Pipeline: Storm is not being folded'
       priority: WARNING
-      description: 'At least {$PIPELINE.STORM.MIN} problems are tracked and they sit on almost as many incidents (fewer than {$PIPELINE.FOLD.MIN} problems per incident). Either the servers are unrelated, or the dependency table of the CMDB does not hold what links them, or the sync runs with --no-fold.'
+      description: 'At least {$PIPELINE.STORM.MIN} problems are tracked and they sit on almost as many incidents (fewer than {$PIPELINE.FOLD.MIN} problems per incident). A ratio of 0 means that nothing is tracked and is left out, so the trigger cannot fire between two values at the start of a storm. Either the servers are unrelated, or the dependency table of the CMDB does not hold what links them, or the sync runs with --no-fold.'
       tags:
         - tag: scope
           value: notice

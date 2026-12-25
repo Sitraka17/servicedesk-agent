@@ -10,7 +10,8 @@ It calls configuration.import with the template file, creates the host HOST in t
 when it is missing, links the template, sets {$PIPELINE.URL} and {$PIPELINE.INTERVAL} on the host (and
 any --macro), waits until the items hold a value that is newer than the start (and newer than the
 reload of the configuration cache when something changed), then prints every item with its last value
-and every trigger with its state. It ends with exit code 1 when an item is not
+and every trigger with its state. The items that discard unchanged values (a heartbeat step in the
+template) only have to hold a value, and an older one is printed with "(unchanged, not stored again)". It ends with exit code 1 when an item is not
 supported or has no value, so it can serve as a check.
 
 The default address of the endpoint is the one a container of the demo reaches the machine by
@@ -36,6 +37,7 @@ ENDPOINT = "http://host.docker.internal:9108/metrics.json"
 INTERVAL = "10s"   # on the test host only, the template polls every minute
 WAIT = 120         # seconds
 CACHE_WAIT = 15    # seconds until the server works with a changed macro (its configuration cache reloads every 10)
+HEARTBEAT = "20"   # preprocessing step "Discard unchanged with heartbeat": the item stores a value only when it changes
 PRIORITIES = ["Not classified", "Information", "Warning", "Average", "High", "Disaster"]
 
 _all = {"createMissing": True, "updateExisting": True, "deleteMissing": True}
@@ -104,11 +106,13 @@ def items(hostid: str) -> list[dict]:
     found = client.call("item.get", {
         "hostids": [hostid], "sortfield": "name",
         "output": ["itemid", "name", "key_", "type", "value_type", "units", "state", "error",
-                   "lastvalue", "lastclock", "flags", "history"]})
+                   "lastvalue", "lastclock", "flags", "history"],
+        "selectPreprocessing": ["type"]})
     return [{
         "name": i["name"], "key": i["key_"], "units": i["units"], "value": i["lastvalue"],
         "clock": int(i["lastclock"]), "supported": i["state"] == "0", "error": i["error"],
         "discovered": i["flags"] == "4", "master": i["type"] == "19", "stored": i["history"] != "0",
+        "throttled": any(step["type"] == HEARTBEAT for step in i.get("preprocessing") or []),
     } for i in found]
 
 
@@ -130,8 +134,12 @@ def discovery_rules(hostid: str) -> list[dict]:
 
 
 def missing(rows: list[dict], since: float) -> list[dict]:
-    """The stored items that have no value newer than since, or that Zabbix cannot compute."""
-    return [i for i in rows if i["stored"] and (not i["supported"] or i["clock"] < since)]
+    """The stored items that have no value newer than since, or that Zabbix cannot compute.
+
+    An item that discards unchanged values only needs to hold a value: an old one means "the same since then".
+    """
+    return [i for i in rows if i["stored"] and (
+        not i["supported"] or i["clock"] == 0 or (i["clock"] < since and not i["throttled"]))]
 
 
 def wait_for_values(hostid: str, since: float, wait: int) -> list[dict]:
@@ -159,6 +167,8 @@ def render(rows: list[dict], rules: list[dict], states: list[dict], since: float
             shown = "NO FRESH VALUE"
         else:
             shown = f"{i['value']!r}" if i["value"] == "" else f"{i['value']} {i['units']}".rstrip()
+            if i["clock"] < since:
+                shown += "  (unchanged, not stored again)"
         lines.append(f"  {i['name']:<{width}}  {shown}")
     lines.append(f"Discovery rules ({len(rules)}):")
     lines += [f"  {r['name']}  {'supported' if r['supported'] else 'NOT SUPPORTED: ' + r['error']}" for r in rules]
