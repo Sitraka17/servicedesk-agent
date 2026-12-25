@@ -21,6 +21,11 @@ that incident already). Suppressed problems (maintenance) are left alone. A prob
 not in the CMDB is not acknowledged, it stays visible in Zabbix and is reported on every run until the
 CMDB is fixed. No LLM.
 
+Problems with the tag target: servicedesk-agent are left alone too. They come from the template that
+watches this pipeline from Zabbix (deploy/zabbix/template), and "the sync is failing" is not a ticket
+the sync can open. Without this rule the trigger "problems on hosts missing from the CMDB" would count
+its own problem on the next run and never close.
+
 One limit: the folding only sees the problems this run takes. When the problem of the root is suppressed
 by a maintenance period or is below --min-severity, the root does not count as alerting, so the servers
 that depend on it are not folded and each keeps the ordinary rules.
@@ -42,6 +47,13 @@ from contextlib import contextmanager
 from servicenow_mcp import alerts, store
 
 from . import client, pipeline
+
+
+OWN_TAG = ("target", "servicedesk-agent")  # template tag of deploy/zabbix/template, inherited by its problems
+
+
+def about_the_pipeline(problem: dict) -> bool:
+    return any((t.get("tag"), t.get("value")) == OWN_TAG for t in problem.get("tags") or [])
 
 
 def to_alerts(problems: list[dict]) -> list[alerts.Alert]:
@@ -108,7 +120,8 @@ def run(min_severity: int | None = None, dry_run: bool = False, fold: bool = Tru
     """
     everything = client.open_problems(include_suppressed=True)
     open_keys = {a.key for a in to_alerts(everything)}
-    wanted = [p for p in everything if not p["suppressed"] and p["severity"] >= (min_severity or 0)]
+    own = [p for p in everything if about_the_pipeline(p)]
+    wanted = [p for p in everything if not p["suppressed"] and p["severity"] >= (min_severity or 0) and p not in own]
     if dry_run:
         with scratch_db():
             problems, actions, incident_of = _ingest(wanted, open_keys, fold)
@@ -145,9 +158,11 @@ def run(min_severity: int | None = None, dry_run: bool = False, fold: bool = Tru
         "actions": actions,
         "acknowledgements": acknowledgements,
         # What Zabbix listed, for the pipeline metrics. unacknowledged counts the problems this run could
-        # take (not suppressed, at or above the minimum severity) that carry no acknowledgement after it.
+        # take (not suppressed, at or above the minimum severity, not about the pipeline itself) that
+        # carry no acknowledgement after it.
         "zabbix": {
             "problems_open": len(everything),
+            "about_the_pipeline": len(own),
             "unacknowledged": sum(1 for p in wanted if not p["acknowledged"] and p["event_id"] not in written),
         },
         "summary": {
@@ -182,6 +197,9 @@ def render(result: dict) -> str:
         + f", {s['unmatched']} on hosts missing from the CMDB."
         + (f" {s['cleared']} checks {would}cleared." if s["cleared"] else "")
     )
+    if result.get("zabbix", {}).get("about_the_pipeline"):
+        lines.append(f"{result['zabbix']['about_the_pipeline']} problems about this pipeline itself "
+                     f"(tag {OWN_TAG[0]}: {OWN_TAG[1]}) left alone.")
     if s["acknowledgements_failed"]:
         lines.append(f"{s['acknowledgements_failed']} acknowledgements failed, see the error above. "
                      "The incidents are written, run the sync again to acknowledge.")

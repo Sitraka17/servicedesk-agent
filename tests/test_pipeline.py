@@ -164,7 +164,7 @@ def test_the_unacknowledged_count_is_what_zabbix_still_shows_unacknowledged(zabb
     zabbix.add_problem("printer-floor-3", "Out of toner", severity=2)        # not in the CMDB: never acknowledged
     zabbix.add_problem("web-portal-01", "Nginx is down", severity=4, suppressed=True)   # maintenance: left alone
     result = sync.run()
-    assert result["zabbix"] == {"problems_open": 3, "unacknowledged": 1}
+    assert result["zabbix"] == {"problems_open": 3, "about_the_pipeline": 0, "unacknowledged": 1}
     sync_once(monkeypatch)
     s = pipeline.collect()["sync"]
     assert (s["problems_seen"], s["problems_unacknowledged"], s["problems_unmatched"]) == (3, 1, 1)
@@ -172,7 +172,21 @@ def test_the_unacknowledged_count_is_what_zabbix_still_shows_unacknowledged(zabb
 
 def test_a_dry_run_counts_everything_it_would_take_as_unacknowledged(zabbix):
     storm(zabbix)
-    assert sync.run(dry_run=True)["zabbix"] == {"problems_open": 12, "unacknowledged": 12}
+    assert sync.run(dry_run=True)["zabbix"] == {"problems_open": 12, "about_the_pipeline": 0, "unacknowledged": 12}
+
+
+def test_problems_of_the_template_that_watches_the_pipeline_are_left_alone(zabbix, monkeypatch, capsys):
+    # Without this the trigger "problems on hosts missing from the CMDB" would count its own problem forever.
+    own = (("scope", "notice"), ("class", "software"), ("target", "servicedesk-agent"))
+    zabbix.add_problem("servicedesk-pipeline", "Pipeline: Problems on hosts missing from the CMDB", 1, tags=own)
+    zabbix.add_problem("servicedesk-pipeline", "Pipeline: Sync is failing", 4, tags=own)
+    zabbix.add_problem("db-prod-03", "PostgreSQL is not answering", severity=5, tags=(("target", "postgresql"),))
+    before = len(zabbix.acknowledgements)
+    sync_once(monkeypatch)
+    assert "2 problems about this pipeline itself (tag target: servicedesk-agent) left alone." in capsys.readouterr().out
+    assert len(zabbix.acknowledgements) == before + 1
+    s = pipeline.collect()["sync"]
+    assert (s["problems_seen"], s["problems_in"], s["problems_unmatched"], s["problems_unacknowledged"]) == (3, 1, 0, 0)
 
 
 def test_a_failed_run_sets_the_flag_and_keeps_the_counts_of_the_last_good_one(zabbix, monkeypatch, capsys):
