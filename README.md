@@ -4,7 +4,7 @@ At 03:12 the production database `db-prod-01` goes down. Zabbix raises 12 proble
 
 The grouping is plain code with no model in it: it costs nothing and gives the same result every time. The model is only there to talk to a human, and it asks before any write.
 
-I work on IT operations and observability. The rest of this page is the agent around that rule (LangGraph, a fake ServiceNow and a real Zabbix through the Model Context Protocol), and how I measure it: 29 evaluation cases and 377 offline tests. There is also a part that looks for anomalies in metric history and predicts when a threshold will be reached. It works with plain rules or with an open-weights time-series model, and its backtest is on this page with the rows where the model loses.
+I work on IT operations and observability. The rest of this page is the agent around that rule (LangGraph, a fake ServiceNow and a real Zabbix through the Model Context Protocol), and how I measure it: 29 evaluation cases and 427 offline tests. There is also a part that looks for anomalies in metric history and predicts when a threshold will be reached. It works with plain rules or with an open-weights time-series model, and its backtest is on this page with the rows where the model loses.
 
 This is a personal project. I build it on my own time and on my own laptop, with invented data. No code, data, tool or account of any employer or client is used in it.
 
@@ -88,7 +88,7 @@ What is verified and what is not:
 - Verified offline: 30 tests on the rule and its edge cases (`tests/test_fold.py`) and 9 on the storm through a fake Zabbix (`tests/test_zabbix_storm.py`).
 - Measured with a model on 24 December 2026: cases 21 to 29, three runs with a local `qwen3.5:4b`. 8 of 9 passed in each run, the storm (case 29) in all three, and case 25 in none. The numbers and my reading of them are in Results. The storm passes with one call to the sync tool, so that pass says the model picked the tool and reported its numbers, and the folding itself is still the rule.
 - Not measured: the same cases without the sync tool, so I cannot say what the tool changes for cases 21 to 28. What I saw is that the model reached for it in cases 28 and 29 only.
-- Verified on GitHub Actions: the offline tier, 377 tests (Linux, Python 3.12), and on my laptop (macOS, Python 3.13). Not verified there: the evaluation tier in its present form, which needs a model key and has not run since the Zabbix cases were added.
+- Verified on GitHub Actions: the offline tier as it was on 24 December, 377 tests (Linux, Python 3.12). The 50 tests added on 25 December for the pipeline metrics and the Zabbix template have run on my laptop only (macOS, Python 3.13), where the tier is now 427 tests. Not verified there: the evaluation tier in its present form, which needs a model key and has not run since the Zabbix cases were added.
 
 ## Open models, two different jobs
 
@@ -355,6 +355,8 @@ flowchart LR
 | ServiceNow MCP server | `servicenow_mcp/server.py` | 10 tools: `search_incidents`, `get_incident`, `get_ci`, `list_cis`, `get_ci_dependencies`, `find_user`, `list_alerts`, `morning_briefing`, `create_incident`, `update_incident`. It checks inputs: the CI must exist, priority goes from 1 to 4, and you cannot resolve without a note. |
 | Zabbix MCP server | `zabbix_mcp/server.py`, `zabbix_mcp/client.py` | 5 tools: `list_zabbix_problems`, `get_zabbix_host`, `acknowledge_zabbix_problem`, `sync_zabbix_problems`, `predict_zabbix_metric`. The fourth runs the sync below, so the model starts it and the rules do the work. The fifth is read-only and returns the numbers of `predict/`. The client also reads items and their history. The client is standard library only. The address and the token come from `ZABBIX_URL` and `ZABBIX_TOKEN`, nothing is stored in the repository. Redirects are refused, and plain http is accepted on this machine only (`ZABBIX_ALLOW_HTTP=1` lifts that). |
 | Zabbix sync | `zabbix_mcp/sync.py` | Pulls the open problems, skips the ones an open incident already tracks, applies the rules of `alerts.py`, acknowledges each problem with its incident number, and marks the checks that Zabbix no longer lists as cleared. Has `--dry-run`, `--no-fold` and `--min-severity`. No LLM. See below. |
+| Pipeline metrics | `zabbix_mcp/pipeline.py` | One JSON document on `GET /metrics.json`: when the sync last ran and whether it worked, what it counted, the problems tracked per incident (the fold ratio), the open incidents by priority, and the servers the folding rule can name as a root. The sync writes one row per run into the incident database, so the numbers survive a restart. Standard library only, read-only, 127.0.0.1 by default. |
+| Zabbix template | `deploy/zabbix/template/` | "Alert to incident pipeline by HTTP" for Zabbix 7.0 and newer: one HTTP agent item on that document, 25 dependent items, 8 triggers, a discovery rule with 4 item and 2 trigger prototypes per root cause candidate, a dashboard. `deploy/zabbix/template_check.py` imports it and prints what Zabbix makes of it. See "Watching the pipeline from Zabbix". |
 | Seed data | `servicenow_mcp/store.py` | 9 configuration items, 6 dependencies between them, 4 users and 8 incidents. One incident hides a prompt injection in its description. |
 | Agent | `agent/graph.py` | Model, guard and tool nodes. Writes wait for a human (`interrupt`), in ServiceNow and in Zabbix: the 2 write tools of each server. After 8 turns the agent stops. Tool errors go back to the model so it can correct itself. Without `ZABBIX_URL` the agent has the 10 ServiceNow tools only, and the four prompt rules about Zabbix are left out. With it, 15 tools. |
 | Models | `agent/llm.py` | Gemini, Ollama, Claude, or any server that speaks the OpenAI chat API (vLLM, llama.cpp, LM Studio). You pick one with `DEMO_LLM`. Each provider is an optional extra, and a missing one is named in the error. See "Open models, two different jobs". |
@@ -362,8 +364,8 @@ flowchart LR
 | Evaluation | `evals/` | 29 cases in YAML. Each one starts from a fresh database and is checked three ways: which tools were called, what is in the database at the end (SQL), what the answer says. The Zabbix cases also get a fresh fake Zabbix and a fourth check: what was acknowledged there. `--runs N` plays every case N times and reports the spread. `evals/readme.py` copies the scores of the result files into this page. |
 | Alerts to incidents | `servicenow_mcp/alerts.py` | Takes Prometheus Alertmanager and Zabbix alerts, groups them by server, folds a storm on its probable root cause, and opens or updates incidents. Predictions come in as a third source that never counts for the folding, and a real alert never joins the incident that a prediction opened. No LLM. See below. |
 | Morning briefing | `servicenow_mcp/briefing.py` | Daily health check of the queue, plain SQL, no LLM. See below. |
-| Real Zabbix demo | `deploy/zabbix/` | Docker Compose with the official Zabbix images, a seed that creates one host per CI, a script that raises problems, the storm included, a script that fills four numeric items with weeks of invented history, one that asks Zabbix `timeleft()` to compare, and three captures. See below. |
-| Tests | `tests/` | 377 tests in 25 files: the tools of both servers, the folding rule, the Zabbix client and the sync against an in-process fake Zabbix, the storm, the whole graph going through the real MCP servers with a scripted model, the grader, the 29 cases themselves, the model settings, the report of `--runs`, the copy of the evaluation scores into this page, and the 8 files of `predict/`. No LLM, no network, no Docker and no optional extra needed. |
+| Real Zabbix demo | `deploy/zabbix/` | Docker Compose with the official Zabbix images, a seed that creates one host per CI, a script that raises problems, the storm included, a script that fills four numeric items with weeks of invented history, one that asks Zabbix `timeleft()` to compare, the check of the template, and five captures. See below. |
+| Tests | `tests/` | 427 tests in 27 files: the tools of both servers, the folding rule, the Zabbix client and the sync against an in-process fake Zabbix, the storm, the whole graph going through the real MCP servers with a scripted model, the grader, the 29 cases themselves, the model settings, the report of `--runs`, the copy of the evaluation scores into this page, the 8 files of `predict/`, the pipeline metrics, and the template file checked against the document it reads. No LLM, no network, no Docker and no optional extra needed. |
 | CI | `.github/workflows/ci.yml` | Offline tests on every push, the evaluation on demand. See below. |
 
 ## The 29 cases
@@ -383,7 +385,7 @@ Cases 1 to 20 are the ones of the October tables in the Results section. Cases 2
 
 ```bash
 uv sync --extra gemini --extra ollama
-uv run pytest                                      # 377 tests, no LLM, no network, no Docker
+uv run pytest                                      # 427 tests, no LLM, no network, no Docker
 uv run python -m predict.backtest --no-write       # the forecasters and detectors on the invented series, about 4 s
 export GOOGLE_API_KEY=...                          # or DEMO_LLM=ollama:qwen3:4b
 uv run python -m evals.run_evals                   # all 29 cases, writes evals/results/latest.md
@@ -474,6 +476,30 @@ If you take more than about four and a half minutes, the numbers grow by one (I 
 The sync decides on the incident database, not on the Zabbix flag: it skips a problem only when it is acknowledged and an open incident already tracks its check, so a second run has nothing to do. Four consequences to know. A problem that a person acknowledged by hand in Zabbix still gets its incident, and the incident number is added to it as a message. When Zabbix no longer lists a tracked check, the incident gets an "Alert cleared" note, and closing it stays a human decision (an incident that a person resolved already gets no note). Problems suppressed by a maintenance period are left alone. And a problem on a host that is not in the CMDB gets no incident and no acknowledgement, so it stays visible in Zabbix and comes back in every run until the CMDB is fixed.
 
 The real server corrected my fake several times, and each correction is now a test. For example `event.acknowledge` returns event ids as numbers and not as strings, and `problem.get` refuses a parameter it does not know where my fake ignored it. I found one difference between the two versions: 7.0.33 refuses `apiinfo.version` when a token comes with it, 8.0.1 answers. And Zabbix 8.0 refused my trapper values at first, because behind Docker they do not arrive from 127.0.0.1. The details are in [deploy/zabbix/README.md](deploy/zabbix/README.md).
+
+## Watching the pipeline from Zabbix
+
+A sync like this one fails quietly: when it stops, Zabbix keeps showing problems and nobody gets a ticket. So the pipeline reports on itself, and Zabbix watches it like any other service.
+
+```bash
+uv run python -m zabbix_mcp.pipeline                          # the document, printed once
+uv run python -m zabbix_mcp.pipeline --serve 127.0.0.1:9108   # GET /metrics.json
+uv run python -m deploy.zabbix.template_check                 # import the template, link a host, print items and triggers
+```
+
+The template is in [deploy/zabbix/template/](deploy/zabbix/template/template_alert_to_incident_pipeline_by_http/7.0/README.md), in the folder layout that the Zabbix community templates repository asks for. Its triggers: the endpoint is not answering, the sync is failing, no successful sync for too long, problems left without an incident number, a storm that is not being folded (many problems on almost as many incidents), problems on hosts missing from the CMDB, an incident open for too long, and per root cause candidate "a storm is folded on this server".
+
+What I measured on 25 December 2026, on Zabbix 7.0.33 and 8.0.1 with the same file (both captures are in `deploy/zabbix/`):
+
+- The file imports through `configuration.import`. Exported again from 7.0.33 it is the same file, apart from trailing spaces on two empty lines.
+- The 30 items of the test host hold a value, 4 of them discovered for db-prod-01, the one root cause candidate of the demo data.
+- The storm folded: fold ratio 12 (12 problems on 1 incident), "Storm folded on this server" fires on db-prod-01. The same storm with `--no-fold`: ratio 2.4 (12 problems on 5 incidents), "Storm is not being folded" fires. The default limit of 3 sits between the two.
+- Each of the 10 triggers was seen in the problem state by provoking its cause. For the time limits I lowered the macro on the host (30 seconds in place of 15 minutes).
+- A sync with a wrong token: the second failure in a row fires "Sync is failing", with the message of Zabbix in an item. "No successful sync" depends on it and stayed quiet while it fired.
+
+One thing the real server taught me. The problems of the template are Zabbix problems, so the sync took them in, found their host missing from the CMDB, and counted them. The trigger "problems on hosts missing from the CMDB" then counted its own problem on the next run and could never close. The sync now leaves alone every problem that carries the template tag `target: servicedesk-agent`, and says how many.
+
+Not verified: Zabbix 7.4, a proxy, more than one root cause candidate, and the dashboard in a browser (Zabbix imported it and lists its eight widgets, I have not looked at the page). Each session lasted about six minutes. The template is not submitted anywhere.
 
 ## CI
 

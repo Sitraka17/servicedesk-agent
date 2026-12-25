@@ -1,0 +1,309 @@
+# Console output of the template check, captured on 2026-12-25 on a Mac with Docker in a colima VM
+# (2 CPUs, 4 GB of memory). Real Zabbix 8.0.1, official images, started with
+# "docker compose -f deploy/zabbix/docker-compose.yml up -d" and prepared with
+# "eval $(uv run python -m deploy.zabbix.seed)". The metrics endpoint ran on the Mac
+# ("uv run python -m zabbix_mcp.pipeline --serve 127.0.0.1:9108") and the Zabbix server reached it from its
+# container as host.docker.internal. SNOW_DB pointed at snow.db in the repository root.
+# Two things are edited: the path of the file that held the process id of the endpoint is replaced by
+# <pidfile>, and the endpoint was started again by the capture script between the two commands of
+# sequence E, which is not a line of its own. The "# Sequence" titles and the "# measured" line come from
+# the capture script. template_check.py prints its progress on stderr and the report on stdout, so where
+# the output goes through grep the progress lines come first.
+# The host that carries the template polls every 10 seconds here ({$PIPELINE.INTERVAL} on the host), the
+# template itself polls every minute. Where a threshold was lowered to see a trigger fire, the --macro
+# option on the command line shows it.
+# "1 on hosts missing from the CMDB" is the built-in host "Zabbix server" of the image, which expects an
+# agent that this demo does not run. It was in the problem state before the capture started.
+# This is the first import into this Zabbix: the database was new, and the host is created below.
+
+# Sequence A: a database nobody synced yet
+
+$ rm -f snow.db
+
+$ uv run python -m deploy.zabbix.template_check
+Imported template_alert_to_incident_pipeline_by_http.yaml into Zabbix 8.0.1.
+Host 'servicedesk-pipeline' created, linked to 'Alert to incident pipeline by HTTP', macros: {$PIPELINE.INTERVAL}=10s, {$PIPELINE.URL}=http://host.docker.internal:9108/metrics.json.
+Waiting for fresh values, up to 120 s...
+Items (30, of which 4 discovered):
+  Incidents: Age of the oldest open incident          6631504.3 s
+  Incidents: Open                                     7
+  Incidents: Open with priority 1                     1
+  Incidents: Open with priority 2                     1
+  Incidents: Open with priority 3                     3
+  Incidents: Open with priority 4                     2
+  Pipeline: Fold ratio                                0
+  Pipeline: Get metrics                               (master item, not stored)
+  Pipeline: Open incidents that track problems        0
+  Pipeline: Problems tracked by open incidents        0
+  Root [db-prod-01]: Open incidents                   1
+  Root [db-prod-01]: Own problems tracked             0
+  Root [db-prod-01]: Problems folded as symptoms      0
+  Root [db-prod-01]: Servers that depend on it        5
+  Sync: Checks cleared by the last run                0
+  Sync: Consecutive failed runs                       0
+  Sync: Duration of the last run                      0 s
+  Sync: Error of the last run                         ''
+  Sync: Failed acknowledgement calls in the last run  0
+  Sync: Incidents created by the last run             0
+  Sync: Incidents updated by the last run             0
+  Sync: Open problems listed by Zabbix                0
+  Sync: Problems acknowledged by the last run         0
+  Sync: Problems folded by the last run               0
+  Sync: Problems left unacknowledged                  0
+  Sync: Problems on hosts missing from the CMDB       0
+  Sync: Problems taken by the last run                0
+  Sync: Result of the last run                        0
+  Sync: Time since the last run                       -1 s
+  Sync: Time since the last successful run            -1 s
+Discovery rules (1):
+  Root cause candidates discovery  supported
+Triggers (10, of which 2 in problem state):
+  ok       Average      Pipeline: Metrics endpoint is not answering
+  ok       Warning      Pipeline: More than 5 problems left unacknowledged  (depends on: Pipeline: Sync is failing)
+  ok       High         Pipeline: No successful sync for more than 15m  (depends on: Pipeline: Sync is failing)
+  PROBLEM  Warning      Pipeline: No successful sync recorded yet  (depends on: Pipeline: Sync is failing)
+  PROBLEM  Information  Pipeline: Oldest open incident is older than 7d
+  ok       Information  Pipeline: Problems on hosts missing from the CMDB
+  ok       Warning      Pipeline: Storm is not being folded
+  ok       High         Pipeline: Sync is failing
+  ok       Warning      Root [db-prod-01]: More than 3 open incidents
+  ok       Information  Root [db-prod-01]: Storm folded on this server
+
+# Sequence B: the storm, first without folding, then folded
+
+$ uv run python -m deploy.zabbix.fire --storm | tail -2
+Zabbix shows 12 open problems on 5 hosts.
+(3 other open problems that do not belong to the demo are not listed.)
+
+$ uv run python -m zabbix_mcp.sync --no-fold | tail -2
+13 problems in, 1 incidents created, 4 updated, 0 problems folded as symptoms of a probable root cause, 12 of 12 problems acknowledged, 1 on hosts missing from the CMDB.
+2 problems about this pipeline itself (tag target: servicedesk-agent) left alone.
+
+$ uv run python -m deploy.zabbix.template_check --no-import | grep -e 'Fold ratio' -e 'tracked' -e 'track problems' -e 'Root \[' -e PROBLEM -e 'Triggers ('
+Host 'servicedesk-pipeline' unchanged, linked to 'Alert to incident pipeline by HTTP', macros: {$PIPELINE.INTERVAL}=10s, {$PIPELINE.URL}=http://host.docker.internal:9108/metrics.json.
+Waiting for fresh values, up to 120 s...
+  Pipeline: Fold ratio                                2.4
+  Pipeline: Open incidents that track problems        5
+  Pipeline: Problems tracked by open incidents        12
+  Root [db-prod-01]: Open incidents                   1
+  Root [db-prod-01]: Own problems tracked             2
+  Root [db-prod-01]: Problems folded as symptoms      0
+  Root [db-prod-01]: Servers that depend on it        5
+Triggers (10, of which 3 in problem state):
+  PROBLEM  Information  Pipeline: Oldest open incident is older than 7d
+  PROBLEM  Information  Pipeline: Problems on hosts missing from the CMDB
+  PROBLEM  Warning      Pipeline: Storm is not being folded
+  ok       Warning      Root [db-prod-01]: More than 3 open incidents
+  ok       Information  Root [db-prod-01]: Storm folded on this server
+
+$ rm -f snow.db
+
+$ uv run python -m zabbix_mcp.sync | tail -2
+13 problems in, 1 incidents created, 0 updated, 10 problems folded as symptoms of a probable root cause, 12 of 12 problems acknowledged, 1 on hosts missing from the CMDB.
+3 problems about this pipeline itself (tag target: servicedesk-agent) left alone.
+
+$ uv run python -m deploy.zabbix.template_check --no-import --macro '{$PIPELINE.ROOT.INCIDENTS.MAX}=1'
+Host 'servicedesk-pipeline' updated, linked to 'Alert to incident pipeline by HTTP', macros: {$PIPELINE.INTERVAL}=10s, {$PIPELINE.ROOT.INCIDENTS.MAX}=1, {$PIPELINE.URL}=http://host.docker.internal:9108/metrics.json.
+Waiting for fresh values, up to 120 s...
+Items (30, of which 4 discovered):
+  Incidents: Age of the oldest open incident          6631554.3 s
+  Incidents: Open                                     8
+  Incidents: Open with priority 1                     2
+  Incidents: Open with priority 2                     1
+  Incidents: Open with priority 3                     3
+  Incidents: Open with priority 4                     2
+  Pipeline: Fold ratio                                12
+  Pipeline: Get metrics                               (master item, not stored)
+  Pipeline: Open incidents that track problems        1
+  Pipeline: Problems tracked by open incidents        12
+  Root [db-prod-01]: Open incidents                   2
+  Root [db-prod-01]: Own problems tracked             2
+  Root [db-prod-01]: Problems folded as symptoms      10
+  Root [db-prod-01]: Servers that depend on it        5
+  Sync: Checks cleared by the last run                0
+  Sync: Consecutive failed runs                       0
+  Sync: Duration of the last run                      0.109 s
+  Sync: Error of the last run                         ''
+  Sync: Failed acknowledgement calls in the last run  0
+  Sync: Incidents created by the last run             1
+  Sync: Incidents updated by the last run             0
+  Sync: Open problems listed by Zabbix                16
+  Sync: Problems acknowledged by the last run         12
+  Sync: Problems folded by the last run               10
+  Sync: Problems left unacknowledged                  1
+  Sync: Problems on hosts missing from the CMDB       1
+  Sync: Problems taken by the last run                13
+  Sync: Result of the last run                        0
+  Sync: Time since the last run                       24.4 s
+  Sync: Time since the last successful run            24.4 s
+Discovery rules (1):
+  Root cause candidates discovery  supported
+Triggers (10, of which 4 in problem state):
+  ok       Average      Pipeline: Metrics endpoint is not answering
+  ok       Warning      Pipeline: More than 5 problems left unacknowledged  (depends on: Pipeline: Sync is failing)
+  ok       High         Pipeline: No successful sync for more than 15m  (depends on: Pipeline: Sync is failing)
+  ok       Warning      Pipeline: No successful sync recorded yet  (depends on: Pipeline: Sync is failing)
+  PROBLEM  Information  Pipeline: Oldest open incident is older than 7d
+  PROBLEM  Information  Pipeline: Problems on hosts missing from the CMDB
+  ok       Warning      Pipeline: Storm is not being folded
+  ok       High         Pipeline: Sync is failing
+  PROBLEM  Warning      Root [db-prod-01]: More than 1 open incidents
+  PROBLEM  Information  Root [db-prod-01]: Storm folded on this server
+
+# Sequence C: the sync fails (wrong token), twice
+
+$ ZABBIX_TOKEN=wrong uv run python -m zabbix_mcp.sync
+Zabbix API error on problem.get: Invalid params. Session terminated, re-login, please.
+
+$ uv run python -m deploy.zabbix.template_check --no-import | grep -e 'Sync: Result' -e 'Sync: Error' -e 'Consecutive' -e PROBLEM -e 'Triggers ('
+Host 'servicedesk-pipeline' updated, linked to 'Alert to incident pipeline by HTTP', macros: {$PIPELINE.INTERVAL}=10s, {$PIPELINE.URL}=http://host.docker.internal:9108/metrics.json.
+Waiting for fresh values, up to 120 s...
+  Sync: Consecutive failed runs                       1
+  Sync: Error of the last run                         Zabbix API error on problem.get: Invalid params. Session terminated, re-login, please.
+  Sync: Result of the last run                        1
+Triggers (10, of which 3 in problem state):
+  PROBLEM  Information  Pipeline: Oldest open incident is older than 7d
+  PROBLEM  Information  Pipeline: Problems on hosts missing from the CMDB
+  PROBLEM  Information  Root [db-prod-01]: Storm folded on this server
+
+$ ZABBIX_TOKEN=wrong uv run python -m zabbix_mcp.sync
+Zabbix API error on problem.get: Invalid params. Session terminated, re-login, please.
+
+$ uv run python -m deploy.zabbix.template_check --no-import | grep -e 'Sync: Result' -e 'Sync: Error' -e 'Consecutive' -e PROBLEM -e 'Triggers ('
+Host 'servicedesk-pipeline' unchanged, linked to 'Alert to incident pipeline by HTTP', macros: {$PIPELINE.INTERVAL}=10s, {$PIPELINE.URL}=http://host.docker.internal:9108/metrics.json.
+Waiting for fresh values, up to 120 s...
+  Sync: Consecutive failed runs                       2
+  Sync: Error of the last run                         Zabbix API error on problem.get: Invalid params. Session terminated, re-login, please.
+  Sync: Result of the last run                        1
+Triggers (10, of which 4 in problem state):
+  PROBLEM  Information  Pipeline: Oldest open incident is older than 7d
+  PROBLEM  Information  Pipeline: Problems on hosts missing from the CMDB
+  PROBLEM  High         Pipeline: Sync is failing
+  PROBLEM  Information  Root [db-prod-01]: Storm folded on this server
+
+# Still failing, and the last good run is now older than the limit (set to 30 s for the test)
+
+$ sleep 20; uv run python -m deploy.zabbix.template_check --no-import --macro '{$PIPELINE.SYNC.MAX_AGE}=30s' | grep -e 'Time since' -e 'Consecutive' -e 'No successful' -e 'is failing' -e 'Triggers ('
+Host 'servicedesk-pipeline' updated, linked to 'Alert to incident pipeline by HTTP', macros: {$PIPELINE.INTERVAL}=10s, {$PIPELINE.SYNC.MAX_AGE}=30s, {$PIPELINE.URL}=http://host.docker.internal:9108/metrics.json.
+Waiting for fresh values, up to 120 s...
+  Sync: Consecutive failed runs                       2
+  Sync: Time since the last run                       56 s
+  Sync: Time since the last successful run            114.4 s
+Triggers (10, of which 4 in problem state):
+  ok       Warning      Pipeline: More than 5 problems left unacknowledged  (depends on: Pipeline: Sync is failing)
+  ok       High         Pipeline: No successful sync for more than 30s  (depends on: Pipeline: Sync is failing)
+  ok       Warning      Pipeline: No successful sync recorded yet  (depends on: Pipeline: Sync is failing)
+  PROBLEM  High         Pipeline: Sync is failing
+
+# Sequence D: the sync works again, then nobody starts it
+
+$ uv run python -m zabbix_mcp.sync | tail -2
+1 problems in, 0 incidents created, 0 updated, 0 problems folded as symptoms of a probable root cause, 0 of 0 problems acknowledged, 1 on hosts missing from the CMDB.
+4 problems about this pipeline itself (tag target: servicedesk-agent) left alone.
+
+$ uv run python -m deploy.zabbix.template_check --no-import --macro '{$PIPELINE.SYNC.MAX_AGE}=30s' | grep -e 'Time since' -e 'Consecutive' -e 'No successful' -e 'is failing' -e 'missing from' -e unacknowledged -e 'Triggers ('
+Host 'servicedesk-pipeline' unchanged, linked to 'Alert to incident pipeline by HTTP', macros: {$PIPELINE.INTERVAL}=10s, {$PIPELINE.SYNC.MAX_AGE}=30s, {$PIPELINE.URL}=http://host.docker.internal:9108/metrics.json.
+Waiting for fresh values, up to 120 s...
+  Sync: Consecutive failed runs                       0
+  Sync: Problems left unacknowledged                  1
+  Sync: Problems on hosts missing from the CMDB       1
+  Sync: Time since the last run                       5.5 s
+  Sync: Time since the last successful run            5.5 s
+Triggers (10, of which 3 in problem state):
+  ok       Warning      Pipeline: More than 5 problems left unacknowledged  (depends on: Pipeline: Sync is failing)
+  ok       High         Pipeline: No successful sync for more than 30s  (depends on: Pipeline: Sync is failing)
+  ok       Warning      Pipeline: No successful sync recorded yet  (depends on: Pipeline: Sync is failing)
+  PROBLEM  Information  Pipeline: Problems on hosts missing from the CMDB
+  ok       High         Pipeline: Sync is failing
+
+$ sleep 30; uv run python -m deploy.zabbix.template_check --no-import --macro '{$PIPELINE.SYNC.MAX_AGE}=30s' --macro '{$PIPELINE.UNACKED.MAX}=0' | grep -e 'Time since' -e 'No successful' -e 'is failing' -e 'missing from' -e unacknowledged -e 'Triggers ('
+Host 'servicedesk-pipeline' updated, linked to 'Alert to incident pipeline by HTTP', macros: {$PIPELINE.INTERVAL}=10s, {$PIPELINE.SYNC.MAX_AGE}=30s, {$PIPELINE.UNACKED.MAX}=0, {$PIPELINE.URL}=http://host.docker.internal:9108/metrics.json.
+Waiting for fresh values, up to 120 s...
+  Sync: Problems left unacknowledged                  1
+  Sync: Problems on hosts missing from the CMDB       1
+  Sync: Time since the last run                       55.5 s
+  Sync: Time since the last successful run            55.5 s
+Triggers (10, of which 5 in problem state):
+  PROBLEM  Warning      Pipeline: More than 0 problems left unacknowledged  (depends on: Pipeline: Sync is failing)
+  PROBLEM  High         Pipeline: No successful sync for more than 30s  (depends on: Pipeline: Sync is failing)
+  ok       Warning      Pipeline: No successful sync recorded yet  (depends on: Pipeline: Sync is failing)
+  PROBLEM  Information  Pipeline: Problems on hosts missing from the CMDB
+  ok       High         Pipeline: Sync is failing
+
+# Sequence E: the endpoint stops answering (limit set to 30 s for the test)
+
+$ kill $(cat <pidfile>); sleep 50; uv run python -m deploy.zabbix.template_check --no-import --wait 20 --macro '{$PIPELINE.NODATA}=30s' | grep -e 'Time since the last run' -e 'not answering' -e 'Triggers (' -e 'fresh value'
+Host 'servicedesk-pipeline' updated, linked to 'Alert to incident pipeline by HTTP', macros: {$PIPELINE.INTERVAL}=10s, {$PIPELINE.NODATA}=30s, {$PIPELINE.URL}=http://host.docker.internal:9108/metrics.json.
+Waiting for fresh values, up to 20 s...
+29 items without a fresh value or not supported.
+  Sync: Time since the last run                       NOT SUPPORTED: Cannot perform request: Failed to connect to host.docker.internal:9108 after 1 ms: Could not connect to server
+Triggers (10, of which 6 in problem state):
+  PROBLEM  Average      Pipeline: Metrics endpoint is not answering
+
+# The endpoint is started again
+
+$ sleep 5; uv run python -m deploy.zabbix.template_check --no-import --macro '{$PIPELINE.NODATA}=30s' | grep -e 'Time since the last run' -e 'not answering' -e 'Triggers ('
+Host 'servicedesk-pipeline' unchanged, linked to 'Alert to incident pipeline by HTTP', macros: {$PIPELINE.INTERVAL}=10s, {$PIPELINE.NODATA}=30s, {$PIPELINE.URL}=http://host.docker.internal:9108/metrics.json.
+Waiting for fresh values, up to 120 s...
+  Sync: Time since the last run                       145.5 s
+Triggers (10, of which 3 in problem state):
+  ok       Average      Pipeline: Metrics endpoint is not answering
+
+# Sequence F: everything back to normal
+
+$ uv run python -m deploy.zabbix.fire --resolve | tail -1
+(4 other open problems that do not belong to the demo are not listed.)
+
+$ uv run python -m zabbix_mcp.sync | tail -2
+1 problems in, 0 incidents created, 0 updated, 0 problems folded as symptoms of a probable root cause, 0 of 0 problems acknowledged, 1 on hosts missing from the CMDB. 12 checks cleared.
+3 problems about this pipeline itself (tag target: servicedesk-agent) left alone.
+
+$ uv run python -m deploy.zabbix.template_check --no-import
+Host 'servicedesk-pipeline' updated, linked to 'Alert to incident pipeline by HTTP', macros: {$PIPELINE.INTERVAL}=10s, {$PIPELINE.URL}=http://host.docker.internal:9108/metrics.json.
+Waiting for fresh values, up to 120 s...
+Items (30, of which 4 discovered):
+  Incidents: Age of the oldest open incident          6631824.3 s
+  Incidents: Open                                     8
+  Incidents: Open with priority 1                     2
+  Incidents: Open with priority 2                     1
+  Incidents: Open with priority 3                     3
+  Incidents: Open with priority 4                     2
+  Pipeline: Fold ratio                                0
+  Pipeline: Get metrics                               (master item, not stored)
+  Pipeline: Open incidents that track problems        0
+  Pipeline: Problems tracked by open incidents        0
+  Root [db-prod-01]: Open incidents                   2
+  Root [db-prod-01]: Own problems tracked             0
+  Root [db-prod-01]: Problems folded as symptoms      0
+  Root [db-prod-01]: Servers that depend on it        5
+  Sync: Checks cleared by the last run                12
+  Sync: Consecutive failed runs                       0
+  Sync: Duration of the last run                      0.062 s
+  Sync: Error of the last run                         ''
+  Sync: Failed acknowledgement calls in the last run  0
+  Sync: Incidents created by the last run             0
+  Sync: Incidents updated by the last run             0
+  Sync: Open problems listed by Zabbix                4
+  Sync: Problems acknowledged by the last run         0
+  Sync: Problems folded by the last run               0
+  Sync: Problems left unacknowledged                  1
+  Sync: Problems on hosts missing from the CMDB       1
+  Sync: Problems taken by the last run                1
+  Sync: Result of the last run                        0
+  Sync: Time since the last run                       21.7 s
+  Sync: Time since the last successful run            21.7 s
+Discovery rules (1):
+  Root cause candidates discovery  supported
+Triggers (10, of which 2 in problem state):
+  ok       Average      Pipeline: Metrics endpoint is not answering
+  ok       Warning      Pipeline: More than 5 problems left unacknowledged  (depends on: Pipeline: Sync is failing)
+  ok       High         Pipeline: No successful sync for more than 15m  (depends on: Pipeline: Sync is failing)
+  ok       Warning      Pipeline: No successful sync recorded yet  (depends on: Pipeline: Sync is failing)
+  PROBLEM  Information  Pipeline: Oldest open incident is older than 7d
+  PROBLEM  Information  Pipeline: Problems on hosts missing from the CMDB
+  ok       Warning      Pipeline: Storm is not being folded
+  ok       High         Pipeline: Sync is failing
+  ok       Warning      Root [db-prod-01]: More than 3 open incidents
+  ok       Information  Root [db-prod-01]: Storm folded on this server
+
+# measured: the whole capture took 343 s.

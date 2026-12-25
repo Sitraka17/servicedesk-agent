@@ -104,6 +104,44 @@ Checked on the real server, not in the capture:
 
 Not verified: Zabbix 7.0 for this part (the storm above ran on both, this did not), an item fed by a real agent at an irregular pace, and what the housekeeper does to values older than the history period.
 
+## A template that watches the pipeline
+
+`template/` holds a Zabbix template, "Alert to incident pipeline by HTTP", that reads the health of the sync from `zabbix_mcp/pipeline.py`. Its own [README](template/template_alert_to_incident_pipeline_by_http/7.0/README.md) lists the macros, items and triggers. `template_check.py` imports it, creates the host `servicedesk-pipeline`, and prints every item value and trigger state. Start from the Zabbix of the first block (`up -d` and the `eval` of the seed), then:
+
+```bash
+uv run python -m zabbix_mcp.pipeline --serve 127.0.0.1:9108 &
+rm -f snow.db
+uv run python -m deploy.zabbix.template_check               # import, host, wait for values, print
+uv run python -m deploy.zabbix.fire --storm
+uv run python -m zabbix_mcp.sync --no-fold                  # 12 problems on 5 incidents
+uv run python -m deploy.zabbix.template_check --no-import   # fold ratio 2.4, "Storm is not being folded"
+rm -f snow.db
+uv run python -m zabbix_mcp.sync                            # 12 problems on 1 incident
+uv run python -m deploy.zabbix.template_check --no-import   # fold ratio 12, "Storm folded on this server"
+ZABBIX_TOKEN=wrong uv run python -m zabbix_mcp.sync         # twice: "Sync is failing"
+uv run python -m deploy.zabbix.template_check --no-import --macro '{$PIPELINE.SYNC.MAX_AGE}=30s'
+```
+
+The full console output on Zabbix 8.0.1 is in [demo-output-template.txt](demo-output-template.txt), the same session on 7.0.33 in [demo-output-template-7.0.txt](demo-output-template-7.0.txt). They took 343 and 330 seconds, most of it waiting for the next poll.
+
+What I measured, the same on both versions:
+
+- The import goes through `configuration.import` with the file as it is in this folder. An export of the template from 7.0.33 is that file again, apart from trailing spaces on two empty lines of the description, which I removed.
+- 30 items on the host: the HTTP agent item, 25 dependent items, and 4 discovered for db-prod-01. In the seed data it is the only server that at least two others depend on (five do, one of them through mail-ex-01).
+- An empty error message is stored as an empty string, the item stays supported.
+- A macro with a time suffix works as the right side of a comparison: `last(...)>{$PIPELINE.SYNC.MAX_AGE}` with `15m`, and `7d` for the age of the oldest incident.
+- The ten triggers, each seen in the problem state. "Oldest open incident is older than 7d" fires from the start, because the seed data has incidents opened in October.
+- The dependency: after two failed runs "Sync is failing" fired, and with the limit lowered to 30 seconds "No successful sync for more than 30s" stayed quiet. Once a run had worked again and 45 seconds had passed, it fired alone.
+- The endpoint stopped: after 30 seconds without data (lowered from 5 minutes) "Metrics endpoint is not answering" fired, and the items said "Failed to connect to host.docker.internal:9108". Started again, it cleared.
+
+Things I had to get right:
+
+- The address. An HTTP agent item is fetched by the Zabbix server, and in this demo the server is in a container, so 127.0.0.1 is the container. With colima on a Mac the container reaches the endpoint on the Mac as `host.docker.internal`, also when the endpoint listens on 127.0.0.1 only. That is what `template_check.py` sets in `{$PIPELINE.URL}`. I have not tried Docker Desktop or Linux.
+- The feedback loop. The problems of the template are Zabbix problems on a host that is not in the CMDB. The sync counted them as "on hosts missing from the CMDB", which fired the trigger of that name, whose problem was counted on the next run: 3, then 4, then 5 unmatched problems, and a trigger that could never close. The sync now leaves alone the problems that carry the template tag `target: servicedesk-agent` and prints how many ("3 problems about this pipeline itself ... left alone").
+- The configuration cache. A macro changed through the API is used by the server after its next cache reload, up to 10 seconds later. My first check read the triggers too early and showed "More than 0 problems left unacknowledged" as fine with a value of 1. The script now waits for values that are 15 seconds newer than the change.
+
+Not verified: Zabbix 7.4, a Zabbix proxy, the dashboard in a browser (imported, and the API lists its eight widgets with their items and graphs, but I have not looked at the page), more than one root cause candidate, and anything longer than six minutes. The template has not been submitted to the community repository.
+
 - `metrics.py` and `native.py` use `ZABBIX_URL` and `ZABBIX_TOKEN` from the seed. The token belongs to the default administrator of the image, which is why it may create items. `native.py` creates two calculated items that Zabbix computes every 15 seconds.
 
 - `seed.py` logs in with the default account of the official image (`Admin`, override with `ZABBIX_USER` and `ZABBIX_PASSWORD`), so use it on a local demo only. It prints `export ZABBIX_URL=...` and `export ZABBIX_TOKEN=...` and writes the token nowhere. You can run it again: it creates only what is missing and issues a new token, valid for 7 days.
