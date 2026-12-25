@@ -1,0 +1,791 @@
+zabbix_export:
+  version: '7.0'
+  template_groups:
+    - uuid: a571c0d144b14fd4a87a9d9b2aa9fcd6
+      name: Templates/Applications
+  templates:
+    - uuid: 85095d36464f4c0cb4dba316ec6c2d3b
+      template: 'Alert to incident pipeline by HTTP'
+      name: 'Alert to incident pipeline by HTTP'
+      description: |
+        Watches the health of the alert to incident pipeline of servicedesk-agent (https://github.com/Sitraka17/servicedesk-agent): Zabbix problems in, incidents out, a storm of problems folded into one incident on its probable root cause.
+        One HTTP agent item reads the JSON document of the metrics endpoint (python -m zabbix_mcp.pipeline --serve), every other item depends on it.
+
+        Setup: start the endpoint next to the incident database, set {$PIPELINE.URL} to an address that the Zabbix server or proxy can reach, link the template to a host.
+
+        Author: Sitraka FORLER.
+      vendor:
+        name: 'Sitraka FORLER'
+        version: 7.0-1
+      groups:
+        - name: Templates/Applications
+      items:
+        - uuid: 02b45ed69b8a4061a314f6bfa7957f3c
+          name: 'Pipeline: Fold ratio'
+          type: DEPENDENT
+          key: pipeline.fold.ratio
+          delay: '0'
+          value_type: FLOAT
+          description: 'Problems tracked divided by the incidents that track them. 1 means one incident per problem, 12 means twelve problems on one incident. 0 when nothing is tracked.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.pipeline.fold_ratio
+          master_item:
+            key: pipeline.metrics.get
+          tags:
+            - tag: component
+              value: pipeline
+        - uuid: b9dc349f67ee4714b460df67d194b18b
+          name: 'Incidents: Age of the oldest open incident'
+          type: DEPENDENT
+          key: pipeline.incidents.oldest_age
+          delay: '0'
+          value_type: FLOAT
+          units: s
+          description: 'Seconds since the oldest open incident was opened. -1 when no incident is open.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.incidents.oldest_open_age_seconds
+          master_item:
+            key: pipeline.metrics.get
+          tags:
+            - tag: component
+              value: incidents
+          triggers:
+            - uuid: 7f22b599a8c8483599ad67a25f2b1d20
+              expression: 'last(/Alert to incident pipeline by HTTP/pipeline.incidents.oldest_age)>{$PIPELINE.INCIDENT.MAX_AGE}'
+              name: 'Pipeline: Oldest open incident is older than {$PIPELINE.INCIDENT.MAX_AGE}'
+              priority: INFO
+              description: 'An incident has been open for longer than {$PIPELINE.INCIDENT.MAX_AGE}. The pipeline never closes an incident, that stays a human decision, so old ones need a person.'
+              tags:
+                - tag: scope
+                  value: notice
+        - uuid: 90bfa0fc3b0c44129af712a7ae57fd2c
+          name: 'Incidents: Open'
+          type: DEPENDENT
+          key: pipeline.incidents.open
+          delay: '0'
+          description: 'Open incidents (New, In Progress, On Hold), whoever opened them.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.incidents.open
+          master_item:
+            key: pipeline.metrics.get
+          tags:
+            - tag: component
+              value: incidents
+        - uuid: b99fff40aae54017af32dabad6853606
+          name: 'Incidents: Open with priority 1'
+          type: DEPENDENT
+          key: pipeline.incidents.p1
+          delay: '0'
+          description: 'Open incidents with priority 1 (critical).'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.incidents.p1
+          master_item:
+            key: pipeline.metrics.get
+          tags:
+            - tag: component
+              value: incidents
+        - uuid: 70c3ee499973451a9c2177d22bf18a1a
+          name: 'Incidents: Open with priority 2'
+          type: DEPENDENT
+          key: pipeline.incidents.p2
+          delay: '0'
+          description: 'Open incidents with priority 2 (high).'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.incidents.p2
+          master_item:
+            key: pipeline.metrics.get
+          tags:
+            - tag: component
+              value: incidents
+        - uuid: e9ba9e738357418c8b236050ea94a5f8
+          name: 'Incidents: Open with priority 3'
+          type: DEPENDENT
+          key: pipeline.incidents.p3
+          delay: '0'
+          description: 'Open incidents with priority 3 (moderate).'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.incidents.p3
+          master_item:
+            key: pipeline.metrics.get
+          tags:
+            - tag: component
+              value: incidents
+        - uuid: 43dded9791634ad69e7582d260620eb0
+          name: 'Incidents: Open with priority 4'
+          type: DEPENDENT
+          key: pipeline.incidents.p4
+          delay: '0'
+          description: 'Open incidents with priority 4 (low).'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.incidents.p4
+          master_item:
+            key: pipeline.metrics.get
+          tags:
+            - tag: component
+              value: incidents
+        - uuid: d7e0777558e44274a4e4952459f4af5f
+          name: 'Pipeline: Open incidents that track problems'
+          type: DEPENDENT
+          key: pipeline.incidents.tracking
+          delay: '0'
+          description: 'Open incidents with at least one Zabbix problem that still fires.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.pipeline.incidents_tracking
+          master_item:
+            key: pipeline.metrics.get
+          tags:
+            - tag: component
+              value: pipeline
+        - uuid: 31772af3e1c246ee84e8cf46b7f9e38d
+          name: 'Pipeline: Get metrics'
+          type: HTTP_AGENT
+          key: pipeline.metrics.get
+          delay: '{$PIPELINE.INTERVAL}'
+          history: '0'
+          value_type: TEXT
+          trends: '0'
+          description: 'The JSON document of the metrics endpoint (python -m zabbix_mcp.pipeline --serve). Master item, not stored.'
+          url: '{$PIPELINE.URL}'
+          tags:
+            - tag: component
+              value: raw
+        - uuid: 0bf3b4746c234b108938dc626b5e98f2
+          name: 'Pipeline: Problems tracked by open incidents'
+          type: DEPENDENT
+          key: pipeline.problems.tracked
+          delay: '0'
+          description: 'Zabbix problems that still fire and are attached to an incident that is open.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.pipeline.problems_tracked
+          master_item:
+            key: pipeline.metrics.get
+          tags:
+            - tag: component
+              value: pipeline
+        - uuid: bcbab4951af1403aaeb8eee5f1b1b58c
+          name: 'Sync: Failed acknowledgement calls in the last run'
+          type: DEPENDENT
+          key: pipeline.sync.acknowledgements_failed
+          delay: '0'
+          description: 'Incidents whose problems could not be acknowledged in Zabbix by the last run.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.sync.acknowledgements_failed
+          master_item:
+            key: pipeline.metrics.get
+          tags:
+            - tag: component
+              value: sync
+        - uuid: 6e17c7b37e2c4c8fb3e296eeef0cb827
+          name: 'Sync: Checks cleared by the last run'
+          type: DEPENDENT
+          key: pipeline.sync.checks_cleared
+          delay: '0'
+          description: 'Tracked checks that Zabbix no longer listed and that the last run marked as cleared.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.sync.checks_cleared
+          master_item:
+            key: pipeline.metrics.get
+          tags:
+            - tag: component
+              value: sync
+        - uuid: 427e57b9637f4145b2ad6220624e6bad
+          name: 'Sync: Duration of the last run'
+          type: DEPENDENT
+          key: pipeline.sync.duration
+          delay: '0'
+          value_type: FLOAT
+          units: s
+          description: 'Wall time of the last run, failed or not.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.sync.last_duration_seconds
+          master_item:
+            key: pipeline.metrics.get
+          tags:
+            - tag: component
+              value: sync
+        - uuid: 805c402f2f7248e7a418c3efd1a59d02
+          name: 'Sync: Result of the last run'
+          type: DEPENDENT
+          key: pipeline.sync.error
+          delay: '0'
+          description: '0 when the last run ended without error, 1 when it failed. A run whose acknowledgements were refused by Zabbix counts as failed.'
+          valuemap:
+            name: 'Pipeline sync result'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.sync.last_error
+          master_item:
+            key: pipeline.metrics.get
+          tags:
+            - tag: component
+              value: sync
+        - uuid: 7391a9148ec445249432bca06c8ef031
+          name: 'Sync: Error of the last run'
+          type: DEPENDENT
+          key: pipeline.sync.error_message
+          delay: '0'
+          value_type: CHAR
+          trends: '0'
+          description: 'The error message of the last run, empty when it succeeded.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.sync.last_error_message
+          master_item:
+            key: pipeline.metrics.get
+          tags:
+            - tag: component
+              value: sync
+        - uuid: d353c00db7bf45219d75d56b7e697f26
+          name: 'Sync: Consecutive failed runs'
+          type: DEPENDENT
+          key: pipeline.sync.failures
+          delay: '0'
+          description: 'Failed runs since the last successful one.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.sync.consecutive_failures
+          master_item:
+            key: pipeline.metrics.get
+          tags:
+            - tag: component
+              value: sync
+          triggers:
+            - uuid: 4476d5fb6c174bbb859612c82cdc35cc
+              expression: 'last(/Alert to incident pipeline by HTTP/pipeline.sync.failures)>={$PIPELINE.SYNC.FAILURES}'
+              name: 'Pipeline: Sync is failing'
+              priority: HIGH
+              description: 'The last {$PIPELINE.SYNC.FAILURES} runs of the sync, or more, ended with an error. The item "Sync: Error of the last run" holds the message.'
+              tags:
+                - tag: scope
+                  value: availability
+        - uuid: 33f873042b0f4aa9880971f1903fa381
+          name: 'Sync: Incidents created by the last run'
+          type: DEPENDENT
+          key: pipeline.sync.incidents_created
+          delay: '0'
+          description: 'Incidents the last run opened.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.sync.incidents_created
+          master_item:
+            key: pipeline.metrics.get
+          tags:
+            - tag: component
+              value: sync
+        - uuid: 3a7aef94824644e9b6a3eba6908abeef
+          name: 'Sync: Incidents updated by the last run'
+          type: DEPENDENT
+          key: pipeline.sync.incidents_updated
+          delay: '0'
+          description: 'Open incidents that got a work note from the last run.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.sync.incidents_updated
+          master_item:
+            key: pipeline.metrics.get
+          tags:
+            - tag: component
+              value: sync
+        - uuid: ad652c31f8034e10beb7be5cd21636d2
+          name: 'Sync: Time since the last run'
+          type: DEPENDENT
+          key: pipeline.sync.last_run_age
+          delay: '0'
+          value_type: FLOAT
+          units: s
+          description: 'Seconds since the last run of the sync started, failed or not. -1 when no run is recorded.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.sync.last_run_age_seconds
+          master_item:
+            key: pipeline.metrics.get
+          tags:
+            - tag: component
+              value: sync
+          triggers:
+            - uuid: 37cad9ab0d49489398cd0c0fc33edfdf
+              expression: 'nodata(/Alert to incident pipeline by HTTP/pipeline.sync.last_run_age,{$PIPELINE.NODATA})=1'
+              name: 'Pipeline: Metrics endpoint is not answering'
+              priority: AVERAGE
+              description: 'No value came from the metrics endpoint for {$PIPELINE.NODATA}. The endpoint is down, not reachable from the Zabbix server or proxy, or it answers an error. The other triggers keep their last state until it is back.'
+              tags:
+                - tag: scope
+                  value: availability
+        - uuid: d4abef8d371f4d3cb55a11d8eb4fa9a4
+          name: 'Sync: Time since the last successful run'
+          type: DEPENDENT
+          key: pipeline.sync.last_success_age
+          delay: '0'
+          value_type: FLOAT
+          units: s
+          description: 'Seconds since the last run that ended without error started. -1 when no run has succeeded yet.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.sync.last_success_age_seconds
+          master_item:
+            key: pipeline.metrics.get
+          tags:
+            - tag: component
+              value: sync
+          triggers:
+            - uuid: 4f8f1d4c824d4a06b7a3028c35fb1db1
+              expression: 'last(/Alert to incident pipeline by HTTP/pipeline.sync.last_success_age)>{$PIPELINE.SYNC.MAX_AGE}'
+              name: 'Pipeline: No successful sync for more than {$PIPELINE.SYNC.MAX_AGE}'
+              priority: HIGH
+              description: 'The sync has not completed for longer than {$PIPELINE.SYNC.MAX_AGE}: new Zabbix problems are not becoming incidents. When the sync runs and fails, the trigger "Pipeline: Sync is failing" fires in place of this one. When this one fires alone, the sync is not being started (scheduler, cron, service).'
+              dependencies:
+                - name: 'Pipeline: Sync is failing'
+                  expression: 'last(/Alert to incident pipeline by HTTP/pipeline.sync.failures)>={$PIPELINE.SYNC.FAILURES}'
+              tags:
+                - tag: scope
+                  value: availability
+            - uuid: 26c9e8c1f4294eaa957d11e0564da2f4
+              expression: 'last(/Alert to incident pipeline by HTTP/pipeline.sync.last_success_age)<0'
+              name: 'Pipeline: No successful sync recorded yet'
+              priority: WARNING
+              description: 'The endpoint answers but the incident database holds no successful run of the sync. Expected right after the installation or after the database was created again.'
+              dependencies:
+                - name: 'Pipeline: Sync is failing'
+                  expression: 'last(/Alert to incident pipeline by HTTP/pipeline.sync.failures)>={$PIPELINE.SYNC.FAILURES}'
+              tags:
+                - tag: scope
+                  value: notice
+        - uuid: 0fcace58c87a4760a452c363d8a16822
+          name: 'Sync: Problems acknowledged by the last run'
+          type: DEPENDENT
+          key: pipeline.sync.problems_acknowledged
+          delay: '0'
+          description: 'Problems the last run acknowledged in Zabbix with their incident number.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.sync.problems_acknowledged
+          master_item:
+            key: pipeline.metrics.get
+          tags:
+            - tag: component
+              value: sync
+        - uuid: 7da7090850a345ee9e86d3916189bad1
+          name: 'Sync: Problems folded by the last run'
+          type: DEPENDENT
+          key: pipeline.sync.problems_folded
+          delay: '0'
+          description: 'Problems the last run attached as symptoms to the incident of a probable root cause.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.sync.problems_folded
+          master_item:
+            key: pipeline.metrics.get
+          tags:
+            - tag: component
+              value: sync
+        - uuid: 020d9f8b1a9b44178cf371b368aede6a
+          name: 'Sync: Problems taken by the last run'
+          type: DEPENDENT
+          key: pipeline.sync.problems_in
+          delay: '0'
+          description: 'Problems the last run turned into incident work. 0 when everything was tracked already.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.sync.problems_in
+          master_item:
+            key: pipeline.metrics.get
+          tags:
+            - tag: component
+              value: sync
+        - uuid: 3ecb3ded5d4148a7ae59845e5b5bb30a
+          name: 'Sync: Open problems listed by Zabbix'
+          type: DEPENDENT
+          key: pipeline.sync.problems_seen
+          delay: '0'
+          description: 'Open problems that problem.get returned to the last run, suppressed ones included.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.sync.problems_seen
+          master_item:
+            key: pipeline.metrics.get
+          tags:
+            - tag: component
+              value: sync
+        - uuid: 4d2dc532a32f4fdf9f00b6346e328362
+          name: 'Sync: Problems left unacknowledged'
+          type: DEPENDENT
+          key: pipeline.sync.problems_unacknowledged
+          delay: '0'
+          description: 'Problems the last run could take (not suppressed, at or above its minimum severity) that carried no acknowledgement after it. Problems on hosts missing from the CMDB are never acknowledged and stay in this count.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.sync.problems_unacknowledged
+          master_item:
+            key: pipeline.metrics.get
+          tags:
+            - tag: component
+              value: sync
+          triggers:
+            - uuid: 2664e1253cea48e0beeffd8e78ab854c
+              expression: 'last(/Alert to incident pipeline by HTTP/pipeline.sync.problems_unacknowledged)>{$PIPELINE.UNACKED.MAX}'
+              name: 'Pipeline: More than {$PIPELINE.UNACKED.MAX} problems left unacknowledged'
+              priority: WARNING
+              description: 'After the last run, more than {$PIPELINE.UNACKED.MAX} problems carry no incident number in Zabbix. Either Zabbix refuses the acknowledgements (permissions of the API token), or many problems are on hosts that are missing from the CMDB.'
+              dependencies:
+                - name: 'Pipeline: Sync is failing'
+                  expression: 'last(/Alert to incident pipeline by HTTP/pipeline.sync.failures)>={$PIPELINE.SYNC.FAILURES}'
+              tags:
+                - tag: scope
+                  value: notice
+        - uuid: 5ce87364942f42b08f76798c6ed3a6a5
+          name: 'Sync: Problems on hosts missing from the CMDB'
+          type: DEPENDENT
+          key: pipeline.sync.problems_unmatched
+          delay: '0'
+          description: 'Problems of the last run whose host is not a configuration item. No incident is opened for them.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.sync.problems_unmatched
+          master_item:
+            key: pipeline.metrics.get
+          tags:
+            - tag: component
+              value: sync
+          triggers:
+            - uuid: 5f3fa1e5d5c444b6873d1a2ebb97105b
+              expression: 'last(/Alert to incident pipeline by HTTP/pipeline.sync.problems_unmatched)>0'
+              name: 'Pipeline: Problems on hosts missing from the CMDB'
+              priority: INFO
+              description: 'The last run saw problems on hosts that the CMDB does not know. They get no incident and are reported on every run until the CMDB is completed.'
+              tags:
+                - tag: scope
+                  value: notice
+      discovery_rules:
+        - uuid: 6ad9f4528f374825aa567b903ab283f5
+          name: 'Root cause candidates discovery'
+          type: DEPENDENT
+          key: pipeline.roots.discovery
+          delay: '0'
+          description: 'The servers that the folding rule can name as a probable root cause: at least two other servers depend on them in the CMDB, directly or through another server.'
+          item_prototypes:
+            - uuid: 2a788caf91db4283ab13c348944b9100
+              name: 'Root [{#CI}]: Servers that depend on it'
+              type: DEPENDENT
+              key: 'pipeline.root.dependents[{#CI}]'
+              delay: '0'
+              description: 'Servers that depend on {#CI} in the CMDB, directly or through another server.'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - '$.roots[?(@.ci==''{#CI}'')].dependents.first()'
+              master_item:
+                key: pipeline.metrics.get
+              tags:
+                - tag: ci
+                  value: '{#CI}'
+                - tag: component
+                  value: root
+            - uuid: 8c5ff837e4e845a9bd4400348cf5b3c8
+              name: 'Root [{#CI}]: Open incidents'
+              type: DEPENDENT
+              key: 'pipeline.root.incidents[{#CI}]'
+              delay: '0'
+              description: 'Open incidents on {#CI}.'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - '$.roots[?(@.ci==''{#CI}'')].open_incidents.first()'
+              master_item:
+                key: pipeline.metrics.get
+              tags:
+                - tag: ci
+                  value: '{#CI}'
+                - tag: component
+                  value: root
+              trigger_prototypes:
+                - uuid: 92294b6b4e62457489312350cafc8803
+                  expression: 'last(/Alert to incident pipeline by HTTP/pipeline.root.incidents[{#CI}])>{$PIPELINE.ROOT.INCIDENTS.MAX}'
+                  name: 'Root [{#CI}]: More than {$PIPELINE.ROOT.INCIDENTS.MAX} open incidents'
+                  priority: WARNING
+                  description: 'More than {$PIPELINE.ROOT.INCIDENTS.MAX} incidents are open on {#CI}, a server that others depend on. Check whether they describe the same outage.'
+                  tags:
+                    - tag: scope
+                      value: notice
+            - uuid: c0b642bf344e4c8bb8ce3acb2e69b8cb
+              name: 'Root [{#CI}]: Problems folded as symptoms'
+              type: DEPENDENT
+              key: 'pipeline.root.problems_folded[{#CI}]'
+              delay: '0'
+              description: 'Problems of the servers that depend on {#CI}, attached as symptoms to an open incident of {#CI}.'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - '$.roots[?(@.ci==''{#CI}'')].problems_folded.first()'
+              master_item:
+                key: pipeline.metrics.get
+              tags:
+                - tag: ci
+                  value: '{#CI}'
+                - tag: component
+                  value: root
+              trigger_prototypes:
+                - uuid: 3ee89ab83be441a88a6354baeb1f2951
+                  expression: 'last(/Alert to incident pipeline by HTTP/pipeline.root.problems_folded[{#CI}])>0'
+                  name: 'Root [{#CI}]: Storm folded on this server'
+                  priority: INFO
+                  description: 'Problems of servers that depend on {#CI} are attached to its incident as symptoms. {#CI} is the place to look first. This is a dependency rule read from the CMDB, not a diagnosis.'
+                  tags:
+                    - tag: scope
+                      value: notice
+            - uuid: b65159a84f0441798a579ccab62f06d4
+              name: 'Root [{#CI}]: Own problems tracked'
+              type: DEPENDENT
+              key: 'pipeline.root.problems_own[{#CI}]'
+              delay: '0'
+              description: 'Problems of {#CI} itself that still fire on an open incident of {#CI}.'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - '$.roots[?(@.ci==''{#CI}'')].problems_own.first()'
+              master_item:
+                key: pipeline.metrics.get
+              tags:
+                - tag: ci
+                  value: '{#CI}'
+                - tag: component
+                  value: root
+          master_item:
+            key: pipeline.metrics.get
+          lld_macro_paths:
+            - lld_macro: '{#CI}'
+              path: $.ci
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.roots
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - 1h
+      tags:
+        - tag: class
+          value: software
+        - tag: target
+          value: servicedesk-agent
+      macros:
+        - macro: '{$PIPELINE.FOLD.MIN}'
+          value: '3'
+          description: 'Fold ratio (problems per incident) under which a storm counts as not folded.'
+        - macro: '{$PIPELINE.INCIDENT.MAX_AGE}'
+          value: 7d
+          description: 'Age of the oldest open incident above which the information trigger fires.'
+        - macro: '{$PIPELINE.INTERVAL}'
+          value: 1m
+          description: 'Polling interval of the metrics endpoint.'
+        - macro: '{$PIPELINE.NODATA}'
+          value: 5m
+          description: 'Time without a value before the endpoint counts as not answering.'
+        - macro: '{$PIPELINE.ROOT.INCIDENTS.MAX}'
+          value: '3'
+          description: 'Open incidents on one root cause candidate above which the warning trigger fires.'
+        - macro: '{$PIPELINE.STORM.MIN}'
+          value: '10'
+          description: 'Problems tracked at the same time from which the fold ratio is judged.'
+        - macro: '{$PIPELINE.SYNC.FAILURES}'
+          value: '2'
+          description: 'Consecutive failed runs of the sync from which the trigger fires.'
+        - macro: '{$PIPELINE.SYNC.MAX_AGE}'
+          value: 15m
+          description: 'Longest acceptable time since the last successful run of the sync.'
+        - macro: '{$PIPELINE.UNACKED.MAX}'
+          value: '5'
+          description: 'Problems left unacknowledged after a run above which the warning trigger fires.'
+        - macro: '{$PIPELINE.URL}'
+          value: 'http://127.0.0.1:9108/metrics.json'
+          description: 'Address of the metrics document, as the Zabbix server or proxy reaches it.'
+      dashboards:
+        - uuid: fdec1bb7294f4cf591411f952961215e
+          name: 'Pipeline: Overview'
+          pages:
+            - name: Overview
+              widgets:
+                - type: item
+                  name: 'Last successful sync'
+                  width: '12'
+                  height: '4'
+                  fields:
+                    - type: ITEM
+                      name: itemid.0
+                      value:
+                        host: 'Alert to incident pipeline by HTTP'
+                        key: pipeline.sync.last_success_age
+                    - type: STRING
+                      name: reference
+                      value: AAAAA
+                - type: graph
+                  name: 'Problems and incidents'
+                  'y': '4'
+                  width: '36'
+                  height: '6'
+                  fields:
+                    - type: GRAPH
+                      name: graphid.0
+                      value:
+                        host: 'Alert to incident pipeline by HTTP'
+                        name: 'Pipeline: Problems and the incidents that track them'
+                    - type: STRING
+                      name: reference
+                      value: AAAAG
+                - type: item
+                  name: 'Result of the last sync'
+                  x: '12'
+                  width: '12'
+                  height: '4'
+                  fields:
+                    - type: ITEM
+                      name: itemid.0
+                      value:
+                        host: 'Alert to incident pipeline by HTTP'
+                        key: pipeline.sync.error
+                    - type: STRING
+                      name: reference
+                      value: AAAAB
+                - type: item
+                  name: 'Fold ratio'
+                  x: '24'
+                  width: '12'
+                  height: '4'
+                  fields:
+                    - type: ITEM
+                      name: itemid.0
+                      value:
+                        host: 'Alert to incident pipeline by HTTP'
+                        key: pipeline.fold.ratio
+                    - type: STRING
+                      name: reference
+                      value: AAAAC
+                - type: item
+                  name: 'Problems tracked'
+                  x: '36'
+                  width: '12'
+                  height: '4'
+                  fields:
+                    - type: ITEM
+                      name: itemid.0
+                      value:
+                        host: 'Alert to incident pipeline by HTTP'
+                        key: pipeline.problems.tracked
+                    - type: STRING
+                      name: reference
+                      value: AAAAD
+                - type: graph
+                  name: 'Fold ratio'
+                  x: '36'
+                  'y': '4'
+                  width: '36'
+                  height: '6'
+                  fields:
+                    - type: GRAPH
+                      name: graphid.0
+                      value:
+                        host: 'Alert to incident pipeline by HTTP'
+                        name: 'Pipeline: Fold ratio'
+                    - type: STRING
+                      name: reference
+                      value: AAAAH
+                - type: item
+                  name: 'Problems left unacknowledged'
+                  x: '48'
+                  width: '12'
+                  height: '4'
+                  fields:
+                    - type: ITEM
+                      name: itemid.0
+                      value:
+                        host: 'Alert to incident pipeline by HTTP'
+                        key: pipeline.sync.problems_unacknowledged
+                    - type: STRING
+                      name: reference
+                      value: AAAAE
+                - type: item
+                  name: 'Open incidents'
+                  x: '60'
+                  width: '12'
+                  height: '4'
+                  fields:
+                    - type: ITEM
+                      name: itemid.0
+                      value:
+                        host: 'Alert to incident pipeline by HTTP'
+                        key: pipeline.incidents.open
+                    - type: STRING
+                      name: reference
+                      value: AAAAF
+      valuemaps:
+        - uuid: b1d0cde23a17452b801feb93a18f018b
+          name: 'Pipeline sync result'
+          mappings:
+            - value: '0'
+              newvalue: OK
+            - value: '1'
+              newvalue: Failed
+  triggers:
+    - uuid: c282a9d7f0044d1d87e67a73f3dc36bb
+      expression: 'last(/Alert to incident pipeline by HTTP/pipeline.problems.tracked)>={$PIPELINE.STORM.MIN} and last(/Alert to incident pipeline by HTTP/pipeline.fold.ratio)<{$PIPELINE.FOLD.MIN}'
+      name: 'Pipeline: Storm is not being folded'
+      priority: WARNING
+      description: 'At least {$PIPELINE.STORM.MIN} problems are tracked and they sit on almost as many incidents (fewer than {$PIPELINE.FOLD.MIN} problems per incident). Either the servers are unrelated, or the dependency table of the CMDB does not hold what links them, or the sync runs with --no-fold.'
+      tags:
+        - tag: scope
+          value: notice
+  graphs:
+    - uuid: 0172a73e193c472b99592fbde06a400d
+      name: 'Pipeline: Fold ratio'
+      graph_items:
+        - color: 2774A4
+          item:
+            host: 'Alert to incident pipeline by HTTP'
+            key: pipeline.fold.ratio
+    - uuid: 29485b983cee4dd49344c0990f8bc885
+      name: 'Pipeline: Problems and the incidents that track them'
+      graph_items:
+        - color: 1A7C11
+          item:
+            host: 'Alert to incident pipeline by HTTP'
+            key: pipeline.problems.tracked
+        - sortorder: '1'
+          color: F63100
+          item:
+            host: 'Alert to incident pipeline by HTTP'
+            key: pipeline.incidents.tracking

@@ -1,0 +1,182 @@
+# Alert to incident pipeline by HTTP
+
+## Overview
+
+This template watches a pipeline that turns Zabbix problems into incidents, from the Zabbix side. The pipeline is [servicedesk-agent](https://github.com/Sitraka17/servicedesk-agent): a sync reads the open problems through the Zabbix API, opens or updates incidents, folds a storm of problems into one incident on its probable root cause (a dependency rule on the CMDB), and writes the incident number back as an acknowledgement.
+
+Such a pipeline fails quietly. When the sync stops, Zabbix keeps showing problems and nobody gets a ticket. The template answers four questions on one host:
+
+- Is the sync running, and did its last run work?
+- Are problems left without an incident number?
+- When many problems fire together, do they land on few incidents (folded) or on one incident each?
+- Which servers are root cause candidates, and is a storm folded on one of them right now?
+
+One HTTP agent item reads a JSON document, 25 dependent items take their value from it with JSONPath, and a low-level discovery rule creates four more items per root cause candidate. No agent, no script, no external check.
+
+The incident side of servicedesk-agent is a small SQLite store that stands in for a ticketing tool. It is a personal project with invented data, not a product. The template is useful to people who run that pipeline or who want a worked example of a JSON health endpoint read with one master item, dependent items and discovery.
+
+## Requirements
+
+- Zabbix 7.0 or newer.
+- servicedesk-agent with its metrics endpoint (Python 3.11 or newer, standard library only for the endpoint):
+  `python -m zabbix_mcp.pipeline --serve 127.0.0.1:9108`
+- The Zabbix server, or the proxy that monitors the host, must reach that address over HTTP.
+
+The endpoint only answers `GET /metrics.json`, has no authentication and writes nothing. It listens on 127.0.0.1 unless told otherwise. The document holds server names from the CMDB, so open it to the Zabbix server only.
+
+## Setup
+
+1. Start the endpoint on the machine that holds the incident database, next to the sync: `python -m zabbix_mcp.pipeline --serve HOST:PORT`. Check it with `curl http://HOST:PORT/metrics.json`.
+2. Run the sync on a schedule (`python -m zabbix_mcp.sync`). Every real run leaves one row in the incident database, which is what the endpoint reads, so the numbers survive a restart of the endpoint.
+3. Import `template_alert_to_incident_pipeline_by_http.yaml` (Data collection, Templates, Import).
+4. Create a host for the pipeline, or take the host of the machine that runs it, and link the template. No interface is needed.
+5. Set `{$PIPELINE.URL}` on the host to the address of the document as the Zabbix server or proxy reaches it.
+6. Set `{$PIPELINE.SYNC.MAX_AGE}` to a little more than two periods of your schedule. The default of 15 minutes suits a sync that runs every 5 minutes.
+
+The sync leaves the problems of this template alone: it recognises them by the template tag `target: servicedesk-agent`. Without that, "the sync is failing" would be a problem the sync tries to open a ticket for, and the trigger on hosts missing from the CMDB would count its own problem on the next run and never close. Keep the tag.
+
+## Macros
+
+| Macro | Default | Description |
+|---|---|---|
+| `{$PIPELINE.URL}` | `http://127.0.0.1:9108/metrics.json` | Address of the metrics document, as the Zabbix server or proxy reaches it. |
+| `{$PIPELINE.INTERVAL}` | `1m` | Polling interval of the metrics endpoint. |
+| `{$PIPELINE.NODATA}` | `5m` | Time without a value before the endpoint counts as not answering. |
+| `{$PIPELINE.SYNC.MAX_AGE}` | `15m` | Longest acceptable time since the last successful run of the sync. |
+| `{$PIPELINE.SYNC.FAILURES}` | `2` | Consecutive failed runs of the sync from which the trigger fires. |
+| `{$PIPELINE.UNACKED.MAX}` | `5` | Problems left unacknowledged after a run above which the warning trigger fires. |
+| `{$PIPELINE.STORM.MIN}` | `10` | Problems tracked at the same time from which the fold ratio is judged. |
+| `{$PIPELINE.FOLD.MIN}` | `3` | Fold ratio (problems per incident) under which a storm counts as not folded. |
+| `{$PIPELINE.INCIDENT.MAX_AGE}` | `7d` | Age of the oldest open incident above which the information trigger fires. |
+| `{$PIPELINE.ROOT.INCIDENTS.MAX}` | `3` | Open incidents on one root cause candidate above which the warning trigger fires. |
+
+Where the two fold defaults come from: in the demo storm of servicedesk-agent, one database outage raises 12 problems on 5 servers. Folded, they sit on 1 incident (ratio 12). With the folding switched off they sit on 5 incidents (ratio 2.4). A limit of 3 separates the two. Your servers carry a different number of checks each, so read your own ratio on a quiet day before trusting the default.
+
+## Items
+
+All items except the first are dependent items of `pipeline.metrics.get`.
+
+| Name | Key | JSONPath | Description |
+|---|---|---|---|
+| Pipeline: Get metrics | `pipeline.metrics.get` | | HTTP agent, text, not stored. The JSON document of the endpoint. |
+| Sync: Time since the last run | `pipeline.sync.last_run_age` | `$.sync.last_run_age_seconds` | Seconds since the last run started, failed or not. -1 when no run is recorded. |
+| Sync: Time since the last successful run | `pipeline.sync.last_success_age` | `$.sync.last_success_age_seconds` | Seconds since the last run without error started. -1 when no run has succeeded yet. |
+| Sync: Duration of the last run | `pipeline.sync.duration` | `$.sync.last_duration_seconds` | Wall time of the last run, failed or not. |
+| Sync: Result of the last run | `pipeline.sync.error` | `$.sync.last_error` | 0 OK, 1 Failed (value map). A run whose acknowledgements were refused counts as failed. |
+| Sync: Error of the last run | `pipeline.sync.error_message` | `$.sync.last_error_message` | The error message of the last run, empty when it succeeded. |
+| Sync: Consecutive failed runs | `pipeline.sync.failures` | `$.sync.consecutive_failures` | Failed runs since the last successful one. |
+| Sync: Open problems listed by Zabbix | `pipeline.sync.problems_seen` | `$.sync.problems_seen` | Open problems that `problem.get` returned to the last run, suppressed ones included. |
+| Sync: Problems taken by the last run | `pipeline.sync.problems_in` | `$.sync.problems_in` | Problems the last run turned into incident work. 0 when everything was tracked already. |
+| Sync: Incidents created by the last run | `pipeline.sync.incidents_created` | `$.sync.incidents_created` | Incidents the last run opened. |
+| Sync: Incidents updated by the last run | `pipeline.sync.incidents_updated` | `$.sync.incidents_updated` | Open incidents that got a work note from the last run. |
+| Sync: Problems folded by the last run | `pipeline.sync.problems_folded` | `$.sync.problems_folded` | Problems attached as symptoms to the incident of a probable root cause. |
+| Sync: Problems acknowledged by the last run | `pipeline.sync.problems_acknowledged` | `$.sync.problems_acknowledged` | Problems acknowledged in Zabbix with their incident number. |
+| Sync: Problems left unacknowledged | `pipeline.sync.problems_unacknowledged` | `$.sync.problems_unacknowledged` | Problems the last run could take that carried no acknowledgement after it. Problems on hosts missing from the CMDB are never acknowledged and stay in this count. Suppressed problems and the problems of this template are not counted. |
+| Sync: Failed acknowledgement calls in the last run | `pipeline.sync.acknowledgements_failed` | `$.sync.acknowledgements_failed` | Incidents whose problems could not be acknowledged in Zabbix. |
+| Sync: Problems on hosts missing from the CMDB | `pipeline.sync.problems_unmatched` | `$.sync.problems_unmatched` | Problems whose host is not a configuration item. No incident is opened for them. |
+| Sync: Checks cleared by the last run | `pipeline.sync.checks_cleared` | `$.sync.checks_cleared` | Tracked checks that Zabbix no longer listed and that the last run marked as cleared. |
+| Pipeline: Problems tracked by open incidents | `pipeline.problems.tracked` | `$.pipeline.problems_tracked` | Zabbix problems that still fire and are attached to an open incident. |
+| Pipeline: Open incidents that track problems | `pipeline.incidents.tracking` | `$.pipeline.incidents_tracking` | Open incidents with at least one Zabbix problem that still fires. |
+| Pipeline: Fold ratio | `pipeline.fold.ratio` | `$.pipeline.fold_ratio` | Problems tracked divided by the incidents that track them. 0 when nothing is tracked. |
+| Incidents: Open | `pipeline.incidents.open` | `$.incidents.open` | Open incidents (New, In Progress, On Hold), whoever opened them. |
+| Incidents: Open with priority 1 | `pipeline.incidents.p1` | `$.incidents.p1` | Critical. |
+| Incidents: Open with priority 2 | `pipeline.incidents.p2` | `$.incidents.p2` | High. |
+| Incidents: Open with priority 3 | `pipeline.incidents.p3` | `$.incidents.p3` | Moderate. |
+| Incidents: Open with priority 4 | `pipeline.incidents.p4` | `$.incidents.p4` | Low. |
+| Incidents: Age of the oldest open incident | `pipeline.incidents.oldest_age` | `$.incidents.oldest_open_age_seconds` | Seconds since the oldest open incident was opened. -1 when no incident is open. |
+
+The counts of "the last run" are those of the last run that produced counts. After a run that failed before it could read Zabbix, they stay at the values of the last good run, and the three items on the result say that the picture is old.
+
+The "Pipeline" and "Incidents" items are not taken from the last run. The endpoint counts them in the incident database at each request, so they move when a person resolves an incident between two runs.
+
+## Triggers
+
+| Name | Severity | Expression | Depends on |
+|---|---|---|---|
+| Pipeline: Metrics endpoint is not answering | Average | `nodata(pipeline.sync.last_run_age,{$PIPELINE.NODATA})=1` | |
+| Pipeline: Sync is failing | High | `last(pipeline.sync.failures)>={$PIPELINE.SYNC.FAILURES}` | |
+| Pipeline: No successful sync for more than {$PIPELINE.SYNC.MAX_AGE} | High | `last(pipeline.sync.last_success_age)>{$PIPELINE.SYNC.MAX_AGE}` | Pipeline: Sync is failing |
+| Pipeline: No successful sync recorded yet | Warning | `last(pipeline.sync.last_success_age)<0` | Pipeline: Sync is failing |
+| Pipeline: More than {$PIPELINE.UNACKED.MAX} problems left unacknowledged | Warning | `last(pipeline.sync.problems_unacknowledged)>{$PIPELINE.UNACKED.MAX}` | Pipeline: Sync is failing |
+| Pipeline: Storm is not being folded | Warning | `last(pipeline.problems.tracked)>={$PIPELINE.STORM.MIN} and last(pipeline.fold.ratio)<{$PIPELINE.FOLD.MIN}` | |
+| Pipeline: Problems on hosts missing from the CMDB | Information | `last(pipeline.sync.problems_unmatched)>0` | |
+| Pipeline: Oldest open incident is older than {$PIPELINE.INCIDENT.MAX_AGE} | Information | `last(pipeline.incidents.oldest_age)>{$PIPELINE.INCIDENT.MAX_AGE}` | |
+
+How to read them:
+
+- "Sync is failing" is the cause, "No successful sync for more than ..." its consequence, hence the dependency. A sync that runs and fails shows the first one only, with the message in the item "Sync: Error of the last run". When the second one fires alone, the sync works but nobody starts it: look at the scheduler.
+- "Storm is not being folded" means many problems on almost as many incidents. Either the servers are unrelated, or the dependency table of the CMDB does not hold what links them, or the sync runs with `--no-fold`.
+- "Metrics endpoint is not answering" also fires when the endpoint answers an error, because the master item is then not supported and the dependent items get no value. The other triggers keep their last state until it is back.
+- The two information triggers are work for a person, not outages: complete the CMDB, close or chase an old incident. The pipeline never closes an incident itself.
+
+## Discovery
+
+| Rule | Key | Source |
+|---|---|---|
+| Root cause candidates discovery | `pipeline.roots.discovery` | Dependent item, `$.roots`, `{#CI}` from `$.ci`, checked on every poll and sent on at least once an hour when unchanged. |
+
+A root cause candidate is a server that at least two other servers depend on in the CMDB, directly or through another server. Those are the only servers the folding rule can name, so the list is stable: it changes when the CMDB changes, not when a storm starts.
+
+| Item prototype | Key | Description |
+|---|---|---|
+| Root [{#CI}]: Servers that depend on it | `pipeline.root.dependents[{#CI}]` | Servers that depend on {#CI} in the CMDB. |
+| Root [{#CI}]: Open incidents | `pipeline.root.incidents[{#CI}]` | Open incidents on {#CI}. |
+| Root [{#CI}]: Own problems tracked | `pipeline.root.problems_own[{#CI}]` | Problems of {#CI} itself that still fire on an open incident of {#CI}. |
+| Root [{#CI}]: Problems folded as symptoms | `pipeline.root.problems_folded[{#CI}]` | Problems of the servers that depend on {#CI}, attached as symptoms to an open incident of {#CI}. |
+
+| Trigger prototype | Severity | Expression |
+|---|---|---|
+| Root [{#CI}]: Storm folded on this server | Information | `last(pipeline.root.problems_folded[{#CI}])>0` |
+| Root [{#CI}]: More than {$PIPELINE.ROOT.INCIDENTS.MAX} open incidents | Warning | `last(pipeline.root.incidents[{#CI}])>{$PIPELINE.ROOT.INCIDENTS.MAX}` |
+
+"Storm folded on this server" says where to look first. It is a dependency rule read from the CMDB, not a diagnosis.
+
+## Dashboard and graphs
+
+The host dashboard "Pipeline: Overview" has six item widgets (last successful sync, result of the last sync, fold ratio, problems tracked, problems left unacknowledged, open incidents) and two graph widgets on the graphs "Pipeline: Problems and the incidents that track them" and "Pipeline: Fold ratio".
+
+## The document
+
+Shortened, as it was during the demo storm on Zabbix 8.0.1. Zabbix listed 16 problems: the 12 of the storm, 1 on a host that is missing from the CMDB, and 3 of this template, which the sync leaves alone.
+
+```json
+{
+  "schema": 1,
+  "sync": {"last_run_age_seconds": 24.4, "last_success_age_seconds": 24.4, "last_duration_seconds": 0.109,
+           "last_error": 0, "last_error_message": "", "consecutive_failures": 0,
+           "problems_seen": 16, "problems_in": 13, "incidents_created": 1, "problems_folded": 10,
+           "problems_acknowledged": 12, "problems_unacknowledged": 1, "problems_unmatched": 1},
+  "pipeline": {"problems_tracked": 12, "incidents_tracking": 1, "fold_ratio": 12.0},
+  "incidents": {"open": 8, "p1": 2, "p2": 1, "p3": 3, "p4": 2, "oldest_open_age_seconds": 6631554.3},
+  "roots": [{"ci": "db-prod-01", "dependents": 5, "open_incidents": 2, "problems_own": 2, "problems_folded": 10}]
+}
+```
+
+No value is ever null, so a dependent item never becomes unsupported because of a missing number: an age that does not exist yet is -1, the fold ratio is 0 when nothing is tracked.
+
+## Tested versions
+
+Tested on 25 December 2026 with the official container images, a PostgreSQL 16 database and servicedesk-agent on the same machine:
+
+- Zabbix 7.0.33: the file imports through `configuration.import` on an empty installation. An export of the imported template is identical to the file, apart from trailing spaces on two empty lines of the description.
+- Zabbix 8.0.1: the same file imports.
+
+On both versions the 30 items of the test host held a value (26 from the template, 4 discovered for the one root cause candidate of the demo data), the discovery rule was supported, and each of the 10 triggers was seen in the problem state by provoking its cause: a database nobody synced yet, a storm with and without folding, a sync with a wrong API token, a sync nobody starts, an endpoint that is stopped. Nine of them were also seen in the normal state. The one on the oldest open incident was in the problem state from start to end, because the demo data holds incidents opened in October. The dependency was seen at work: with "Sync is failing" in the problem state and the last good run older than the limit, "No successful sync for more than 30s" stayed quiet. For these tests the thresholds were lowered on the host (30 seconds in place of 15 minutes, for example) and the endpoint was polled every 10 seconds.
+
+The console output of both sessions and the script that drives them are in servicedesk-agent: `deploy/zabbix/demo-output-template.txt`, `deploy/zabbix/demo-output-template-7.0.txt` and `deploy/zabbix/template_check.py`.
+
+Not tested:
+
+- Zabbix 7.4.
+- The dashboard in a browser. Zabbix imported it and the API lists its eight widgets with their items and graphs resolved, but I have not looked at the rendered page, so the sizes of the widgets are a first guess.
+- A Zabbix proxy between the server and the endpoint.
+- More than one root cause candidate. The demo CMDB has one.
+- Days of running. Each session lasted about six minutes, so nothing is known about history size or about the hourly heartbeat of the discovery rule.
+
+## Licence
+
+MIT, like the rest of this repository.
+
+## Author
+
+Sitraka FORLER
